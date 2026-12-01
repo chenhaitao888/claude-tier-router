@@ -157,6 +157,9 @@ func runtimeIdentity(c router.Config) (configID, build string, err error) {
 	// Compare effective credentials without transmitting or publishing API keys.
 	c.High.APIKey, c.Low.APIKey = c.High.Key(), c.Low.Key()
 	c.High.APIKeyEnv, c.Low.APIKeyEnv = "", ""
+	if c.Jev.Enabled {
+		c.Jev.APIKey, c.Jev.APIKeyEnv = c.Jev.Key(), ""
+	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return "", "", err
@@ -417,6 +420,7 @@ func serveRuntime(c router.Config, sharedChild bool) error {
 	}
 	defer store.Close()
 	gateway := router.NewGateway(c, store)
+	defer gateway.Close()
 	configID, build, err := runtimeIdentity(c)
 	if err != nil {
 		return err

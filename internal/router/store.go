@@ -49,6 +49,7 @@ type Feedback struct {
 	Session       string         `json:"session_id"`
 	Prompt        string         `json:"prompt_id"`
 	Outcome       string         `json:"outcome"`
+	FirstAttempt  string         `json:"first_attempt,omitempty"`
 	Note          string         `json:"note"`
 	Source        string         `json:"source"`
 	Updated       time.Time      `json:"updated_at"`
@@ -85,7 +86,10 @@ func OpenStore(path string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS task_continuations_root ON task_continuations(session,root);
  CREATE VIEW IF NOT EXISTS task_record_roots AS SELECT r.*,COALESCE(a.root,r.prompt) AS root_prompt
    FROM records r LEFT JOIN task_continuations a ON a.session=r.session AND a.prompt=r.prompt;
- PRAGMA user_version=5;`)
+ CREATE TABLE IF NOT EXISTS jev_samples(request_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, source TEXT NOT NULL, baseline TEXT NOT NULL,
+   result TEXT NOT NULL, expected TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS jev_samples_run ON jev_samples(run_id);
+ PRAGMA user_version=6;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -151,7 +155,10 @@ func (s *Store) Feedback(f Feedback) error {
 	f.Source = "manual"
 	f.Updated = time.Now().UTC()
 	b, _ := json.Marshal(f)
-	_, err = s.db.Exec("INSERT INTO feedback VALUES(?,?,?) ON CONFLICT(session,prompt) DO UPDATE SET payload=excluded.payload", f.Session, f.Prompt, string(b))
+	_, err = s.db.Exec(`INSERT INTO feedback VALUES(?,?,?) ON CONFLICT(session,prompt) DO UPDATE SET payload=
+		CASE WHEN json_type(excluded.payload,'$.first_attempt') IS NULL
+			THEN json_patch(excluded.payload,json_object('first_attempt',json_extract(feedback.payload,'$.first_attempt')))
+			ELSE excluded.payload END`, f.Session, f.Prompt, string(b))
 	return err
 }
 func (s *Store) Feedbacks() ([]Feedback, error) {

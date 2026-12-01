@@ -93,6 +93,7 @@ type Config struct {
 	High               Provider          `json:"high"`
 	Low                Provider          `json:"low"`
 	Policy             Policy            `json:"policy"`
+	Jev                JevConfig         `json:"jev,omitempty"`
 	Classifier         ClassifierConfig  `json:"classifier"`
 	Cooperation        CooperationConfig `json:"cooperation,omitempty"`
 	StoreTaskSummaries bool              `json:"store_task_summaries,omitempty"`
@@ -164,6 +165,9 @@ func (c Config) Validate() error {
 	if c.Classifier.TimeoutMS <= 0 || c.Classifier.MaxChars < 100 || c.Classifier.MaxChars > 20000 {
 		return errors.New("invalid classifier bounds")
 	}
+	if err := c.Jev.validate(); err != nil {
+		return err
+	}
 	for name, p := range map[string]Provider{"high": c.High, "low": c.Low} {
 		u, e := url.Parse(p.BaseURL)
 		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -223,6 +227,9 @@ func (p Provider) Key() string {
 }
 
 func (c Config) CheckSecrets() error {
+	if c.Jev.Enabled && c.Jev.Key() == "" {
+		return errors.New("jev: set api_key or provide the configured api_key_env")
+	}
 	for _, item := range []struct {
 		name     string
 		provider Provider

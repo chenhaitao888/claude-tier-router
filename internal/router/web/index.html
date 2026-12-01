@@ -27,7 +27,7 @@
 <section class="section" id="review-section"><div class="section-head"><h2>问题验收</h2><span class="sub">反馈关联整次提问，重复保存会更新同一份评价</span></div>
 <div class="usage-note" id="review-empty">请先在“我的问题”中点击“评价此问题”。没有摘要的历史任务请先补充名称。</div>
 <div id="review-panel" hidden><div class="review-target"><span class="sub">正在评价这个问题</span><strong id="review-title"></strong><p class="task-sub" id="review-meta"></p><details><summary>查看完整关联标识</summary><div id="review-id"></div></details></div>
-<div class="quality-controls"><label>验收标准 <select id="rubric"><option value="">快速人工评价</option></select></label><span class="sub" id="quality-evidence-summary"></span></div><div class="criteria" id="quality-checks"></div>
+<div class="quality-controls"><label>首次交付 <select id="first-attempt"><option value="unknown">未标注</option><option value="passed">一次通过</option><option value="rework">需要返工</option></select></label><label>验收标准 <select id="rubric"><option value="">快速人工评价</option></select></label><span class="sub" id="quality-evidence-summary"></span></div><div class="criteria" id="quality-checks"></div>
 <form id="feedback" class="feedback"><input id="session" type="hidden"><input id="prompt" type="hidden"><select id="outcome" aria-label="验收结果"><option value="unknown">未确定</option><option value="passed">通过</option><option value="failed">失败</option></select><input id="note" aria-label="验收备注" placeholder="这个问题的最终结果、返工原因或测试证据"><button id="review-save" class="primary" disabled>保存此问题的反馈</button></form>
 <div id="feedback-status" role="status"></div></div>
 <div class="scroll"><table><thead><tr><th>已评价的问题</th><th>结果</th><th>备注</th><th>来源</th></tr></thead><tbody id="feedbackRows"></tbody></table></div></section>
@@ -36,6 +36,12 @@
 <div><div class="label">总 token 占比</div><div class="share-track" role="img" id="token-share-chart"><span class="share-high" id="token-high-bar"></span><span class="share-low" id="token-low-bar"></span></div><div class="share-legend"><span class="high-label" id="token-high-label">高级 —</span><span class="low-label" id="token-low-label">廉价 —</span></div></div></div>
 <div class="scroll"><table><thead><tr><th>模型档位</th><th>请求数 / 占比</th><th>输入 tokens（含缓存）</th><th>其中缓存读 / 写</th><th>输出 tokens</th><th>总 tokens / 占比</th></tr></thead><tbody id="usage-rows"></tbody></table></div>
 <div class="summary-hint" id="usage-coverage">连接后显示统计。</div><div class="usage-note">总 token = 普通输入 + 缓存读取 + 缓存写入 + 输出。仅使用响应完整且四项用量齐全的请求计算 token 占比；请求次数仍包含失败和中断的调用。占比表示 API 使用量，不等于套餐额度或费用占比。</div></section>
+<section class="section" aria-labelledby="jev-heading"><div class="section-head"><h2 id="jev-heading">Jev 路由对照</h2><span class="sub" id="jev-enabled"></span></div>
+<div class="quality-controls"><label>统计范围 <select id="jev-scope"><option value="current">本次启动</option><option value="all">全部历史</option></select></label><label>样本列表 <select id="jev-filter"><option value="all">全部样本</option><option value="disagreement">建议有分歧</option><option value="unlabeled">待标注</option></select></label></div>
+<div class="scroll"><table><thead><tr><th>基准 / 对照</th><th>Jev 有效 / 抽样</th><th>分歧数 · 已标注数</th><th>判断正确 / 可比较标注</th><th>误降 / 人工预期高级</th><th>误升 / 人工预期低档</th><th>信息不足 / 可比较标注</th></tr></thead><tbody id="jev-metrics"></tbody></table></div>
+<div class="usage-note" id="jev-note"></div>
+<div class="scroll"><table><thead><tr><th>步骤 / 问题</th><th>现有建议</th><th>Jev 建议</th><th>实际执行</th><th>人工预期档位</th><th></th></tr></thead><tbody id="jev-rows"></tbody></table></div>
+<div class="pager"><label>每页 <select id="jev-page-size"><option>10</option><option selected>20</option><option>50</option></select> 条</label><span id="jev-page-info"></span><button id="jev-prev">上一页</button><button id="jev-next">下一页</button></div></section>
 <details class="section" id="request-details"><summary class="section-head"><h2>逐请求明细 · 展开排查</h2><span class="sub" id="cache">缓存数据尚未加载</span></summary><div class="quality-controls"><span class="sub" id="request-filter-label">全部请求</span><button type="button" id="clear-request-filter" hidden>显示全部请求</button></div><div class="scroll"><table><thead><tr><th>时间 / 类型</th><th>任务</th><th>模型选择</th><th>决策理由</th><th>费用 / 原币</th><th>耗时</th><th>传输</th><th></th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">加载后显示请求。使用 demo 命令可以查看模拟数据。</div></div><div class="pager" aria-label="请求明细分页"><label>每页 <select id="records-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="records-page-info"></span><button type="button" id="records-prev">上一页</button><button type="button" id="records-next">下一页</button></div></details>
 <section class="section"><div class="section-head"><h2>路由诊断</h2><select id="health-scope" aria-label="路由诊断范围"><option value="current">本次启动</option><option value="all">全部历史</option></select></div>
 <div class="usage-note" id="health-config"></div><div class="usage-note" id="health-scope-note"></div><div class="usage-note" id="exchange-rate">汇率未配置</div>
@@ -54,7 +60,7 @@ const money=(x,currency='USD')=>x==null?'未知':(currency==='CNY'?'¥':'$')+x.t
 const pct=x=>x==null?'—':(100*x).toFixed(1)+'%';
 const amounts=values=>Object.entries(values||{}).sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount])=>money(amount,currency)).join(' · ');
 let summaryData=null;let rubrics=[];let taskData={tasks:[],total_tasks:0,unattributed_requests:0};let selectedTask=null;let requestFilter=null;let feedbackBusy=false;let titleTask=null;let infoData={};const reviewDrafts=new Map();const taskCache=new Map();
-const paging={tasks:{page:1,page_size:20,total:0,total_pages:1},records:{page:1,page_size:20,total:0,total_pages:1}};
+const paging={jev:{page:1,page_size:20,total:0,total_pages:1},tasks:{page:1,page_size:20,total:0,total_pages:1},records:{page:1,page_size:20,total:0,total_pages:1}};
 let tasksLoad=0,recordsLoad=0,healthLoad=0;let cooperationTask=null;
 const stageNames={coordination:'设计 / 分析 / 统筹',execution:'按方案执行',review:'独立验收',direct:'低档主会话直办',delivery:'委派后收尾',routing:'路由分类'};
 const delegationLabel=r=>r.cooperation?.delegation_observed===true?'已观察到委派':r.cooperation?.delegation_observed===false?'本次请求前未观察到委派':'';
@@ -92,9 +98,9 @@ function updateReviewTarget(){
 }
 function chooseTask(task){
  if(feedbackBusy||!task.label)return;
- if(selectedTask)reviewDrafts.set(taskKey(selectedTask),{note:$('note').value,outcome:$('outcome').value,rubric:$('rubric').value,checks:qualityChecks()});
+ if(selectedTask)reviewDrafts.set(taskKey(selectedTask),{note:$('note').value,outcome:$('outcome').value,first_attempt:$('first-attempt').value,rubric:$('rubric').value,checks:qualityChecks()});
  selectedTask=task;const saved=reviewDrafts.get(taskKey(task))||task.feedback;
- $('session').value=task.session_id;$('prompt').value=task.prompt_id;$('note').value=saved?.note||'';$('outcome').value=saved?.outcome||'unknown';$('rubric').value=saved?.rubric||'';renderCriteria(saved?.checks||[]);
+ $('session').value=task.session_id;$('prompt').value=task.prompt_id;$('note').value=saved?.note||'';$('outcome').value=saved?.outcome||'unknown';$('first-attempt').value=saved?.first_attempt||'unknown';$('rubric').value=saved?.rubric||'';renderCriteria(saved?.checks||[]);
  $('feedback-status').textContent='';updateReviewTarget();$('review-section').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function editTaskTitle(task){if(feedbackBusy)return;titleTask=task;$('manual-title').value=task.label?.title||'';$('title-target').textContent=taskTime(task)+' · 会话 '+task.session_id.slice(0,8)+' · 提问 '+task.prompt_id.slice(0,8);$('title-status').textContent='';$('title-dialog').showModal();$('manual-title').focus()}
@@ -127,6 +133,49 @@ function renderRecords(records){
   const action=cell(tr,'');const detail=document.createElement('button');detail.className='smallbtn';detail.textContent='详情';detail.onclick=()=>{$('detailText').textContent=JSON.stringify(r,null,2);$('detail').showModal()};action.append(detail);$('rows').append(tr);
  }
 }
+const jevTiers={high:'高级',low:'低档',uncertain:'信息不足',unavailable:'分类未成功'};
+const jevStates={pending:'尚未收到结果',http_error:'接口错误',timeout:'超时',canceled:'已取消',transport_error:'连接失败',invalid_response:'返回格式无效',incomplete_response:'响应不完整'};
+function fraction(n,total){return n+' / '+total+(total?' ('+pct(n/total)+')':'')}
+let jevLoad=0;
+async function loadJev(){
+ const version=++jevLoad,q=pageQuery('jev');
+ q.set('filter',$('jev-filter').value);q.set('scope',$('jev-scope').value);
+ const data=await api('/api/jev-comparisons?'+q);
+ if(version!==jevLoad)return;
+ applyPage('jev',data);
+ $('jev-enabled').textContent=infoData.jev_enabled?'OpenRouter 对照已开启':'本次启动未开启';
+ const metrics=$('jev-metrics');metrics.replaceChildren();
+ let priced=0,cost=0,samples=0;
+ for(const [source,group] of Object.entries(data.counts)){
+  const label=source==='flash'?'低档分类器':'本地规则';
+  priced+=group.priced;cost+=group.known_cost_usd;samples+=group.samples;
+  for(const [name,e] of [[label,group.baseline],[label+' 样本 · Jev',group.jev]]){
+   const tr=document.createElement('tr');cell(tr,name);cell(tr,group.valid+' / '+group.samples);cell(tr,group.disagreements+' · '+group.labeled);
+   const rated=group.expected_low+group.expected_high;cell(tr,fraction(rated-e.false_low-e.false_high-e.abstained,rated));
+   cell(tr,fraction(e.false_low,group.expected_high));cell(tr,fraction(e.false_high,group.expected_low));cell(tr,fraction(e.abstained,group.expected_low+group.expected_high));metrics.append(tr);
+  }
+ }
+ $('jev-note').textContent='误降和误升只统计双方有有效建议且人工明确标为高级或低档的同一批步骤。信息不足单列。Jev 旁路费用单列 '+money(cost)+'（已报告 '+priced+' / '+samples+' 条）。本次启动因并发已满跳过 '+data.busy_this_run+' 次。';
+ const rows=$('jev-rows');rows.replaceChildren();
+ for(const v of data.samples){
+  const tr=document.createElement('tr'),r=v.result;
+  cell(tr,new Date(v.started_at).toLocaleString()+' · '+(v.task_title||v.root_prompt_id.slice(0,10)||'未关联')+' · '+v.request_class+' · '+r.message_count+' 条消息 · 请求 '+v.request_id.slice(0,8),'why');
+  cell(tr,(v.source==='rule'?'规则':'低档分类器')+' · '+(jevTiers[v.baseline]||'—')+' · '+(reasons[r.baseline_reason]||r.baseline_reason),'why');
+  cell(tr,r.status==='ok'?jevTiers[r.choice]+' · '+pct(r.probabilities[r.choice]):(jevStates[r.status]||r.status)+(r.http_status?' · '+r.http_status:''));
+  cell(tr,jevTiers[v.actual_tier]||'未派发');
+  const select=document.createElement('select');select.setAttribute('aria-label','请求 '+v.request_id+' 预期档位');
+  for(const [value,label] of [['','未标注'],['high','高级'],['low','低档'],['uncertain','信息不足']])select.add(new Option(label,value));
+  select.value=v.expected;select.onchange=async()=>{
+   select.disabled=true;
+   try{await api('/api/jev-label',{method:'POST',body:JSON.stringify({request_id:v.request_id,expected:select.value})});v.expected=select.value;await loadJev()}
+   catch(e){select.value=v.expected;$('message').textContent=e.message}finally{select.disabled=false}
+  };
+  cell(tr,'').append(select);
+  const button=document.createElement('button');button.className='smallbtn';button.textContent='详情';button.onclick=()=>{$('detailText').textContent=JSON.stringify(v,null,2);$('detail').showModal()};cell(tr,'').append(button);rows.append(tr);
+ }
+ if(!data.samples.length){const tr=document.createElement('tr');cell(tr,'此范围暂无对照样本','empty').colSpan=6;rows.append(tr)}
+}
+for(const id of ['jev-filter','jev-scope'])$(id).onchange=async()=>{paging.jev.page=1;try{await loadJev()}catch(e){$('message').textContent=e.message}};
 function pageQuery(kind){return new URLSearchParams({page:paging[kind].page,page_size:paging[kind].page_size})}
 function renderPager(kind){
  const p=paging[kind];const start=p.total?(p.page-1)*p.page_size+1:0;
@@ -147,8 +196,8 @@ async function loadRecords(){
 async function showTaskRequests(task,reveal=true){
  try{requestFilter=task;paging.records.page=1;await loadRecords();if(reveal){$('request-details').open=true;$('request-details').scrollIntoView({behavior:'smooth',block:'start'})}}catch(e){$('message').textContent=e.message}
 }
-for(const kind of ['tasks','records']){
- const load=kind==='tasks'?loadTasks:loadRecords;
+for(const kind of ['tasks','records','jev']){
+ const load=kind==='tasks'?loadTasks:kind==='jev'?loadJev:loadRecords;
  const change=async()=>{try{await load()}catch(e){$('message').textContent=e.message}};
  $(kind+'-page-size').onchange=()=>{paging[kind].page_size=Number($(kind+'-page-size').value);paging[kind].page=1;change()};
  $(kind+'-prev').onclick=()=>{paging[kind].page=Math.max(1,paging[kind].page-1);change()};
@@ -226,7 +275,7 @@ async function refresh(){
  try{
   const [s,info,feedback,availableRubrics]=await Promise.all([api('/api/summary'),api('/api/info'),api('/api/feedback'),api('/api/rubrics')]);
   if(!rubrics.length){rubrics=availableRubrics;for(const r of rubrics){const o=document.createElement('option');o.value=r.id;o.textContent=r.label;$('rubric').append(o)}}
-  infoData=info;await Promise.all([loadTasks(),loadRecords(),loadHealth()]);
+  infoData=info;await Promise.all([loadTasks(),loadRecords(),loadHealth(),loadJev()]);
   $('quality-evidence-summary').textContent='按证据清单评价 '+s.evidence_reviews+' 个问题 · 通过 '+s.evidence_passed+' / 失败 '+s.evidence_failed+' / 未确定 '+s.evidence_unknown+'；证据由评审者填写。';
   $('mode').textContent=({shadow:'观察模式',auto:'自动路由',high:'固定 Opus',low:'固定 Flash'})[info.mode]+' · '+info.policy_version;
   summaryData=s;renderUsage();renderCooperation();
@@ -235,8 +284,8 @@ async function refresh(){
   $('requests').textContent=s.inference_requests;$('complete').textContent=s.complete_requests+' 条传输完整（非任务验收）';
   const all=s.usage_scopes.all;$('split').textContent=pct(all.low.request_share)+' / '+pct(all.high.request_share);$('mix').style.width=(all.low.request_share||0)*100+'%';
   $('classifier').textContent=s.low_requests+' / '+s.high_requests+' 次 · 分类器另计 '+s.classifier_requests+' 次'+(Object.keys(s.classifier_costs).length?' / '+amounts(s.classifier_costs):'');
-  $('quality').textContent=s.passed_tasks+' / '+s.failed_tasks;$('unrated').textContent=s.unevaluated_tasks+' 个问题未定论';$('cache').textContent='观测缓存读取 '+s.cache_read_tokens.toLocaleString()+' tokens';
-  $('feedbackRows').replaceChildren();for(const f of feedback){const t=f.task_label?{label:f.task_label}:taskFor(f);const tr=document.createElement('tr');cell(tr,(t?taskName(t):'历史问题 '+f.prompt_id.slice(0,12))+' · 会话 '+f.session_id.slice(0,8),'why');cell(tr,outcomeLabel(f.outcome));cell(tr,f.note,'why');const source=cell(tr,f.rubric?'人工证据清单':'快速人工评价');if(f.checks?.length){const btn=document.createElement('button');btn.className='smallbtn';btn.textContent='证据';btn.onclick=()=>{$('detailText').textContent=JSON.stringify(f,null,2);$('detail').showModal()};source.append(' ',btn)}$('feedbackRows').append(tr)}
+  $('quality').textContent=s.passed_tasks+' / '+s.failed_tasks;$('unrated').textContent=s.unevaluated_tasks+' 个问题未定论 · 首次通过 '+fraction(s.first_attempt_passed_tasks,s.first_attempt_rated_tasks);$('cache').textContent='观测缓存读取 '+s.cache_read_tokens.toLocaleString()+' tokens';
+  $('feedbackRows').replaceChildren();for(const f of feedback){const t=f.task_label?{label:f.task_label}:taskFor(f);const tr=document.createElement('tr');cell(tr,(t?taskName(t):'历史问题 '+f.prompt_id.slice(0,12))+' · 会话 '+f.session_id.slice(0,8),'why');cell(tr,outcomeLabel(f.outcome)+(f.first_attempt==='passed'?' · 一次通过':f.first_attempt==='rework'?' · 曾需返工':''));cell(tr,f.note,'why');const source=cell(tr,f.rubric?'人工证据清单':'快速人工评价');if(f.checks?.length){const btn=document.createElement('button');btn.className='smallbtn';btn.textContent='证据';btn.onclick=()=>{$('detailText').textContent=JSON.stringify(f,null,2);$('detail').showModal()};source.append(' ',btn)}$('feedbackRows').append(tr)}
   $('message').textContent='已更新 '+new Date().toLocaleTimeString()
  }catch(e){$('message').textContent=e.message}
 }
@@ -245,7 +294,7 @@ $('usage-scope').onchange=renderUsage;$('rubric').onchange=()=>renderCriteria();
 $('refresh').onclick=refresh;$('close').onclick=()=>$('detail').close();
 $('feedback').onsubmit=async e=>{
  e.preventDefault();if(!selectedTask||feedbackBusy){$('feedback-status').textContent='请先选择要评价的问题。';return}
- const target=selectedTask;const payload={session_id:target.session_id,prompt_id:target.prompt_id,outcome:$('outcome').value,note:$('note').value,rubric:$('rubric').value,rubric_version:rubrics.find(r=>r.id===$('rubric').value)?.version||'',checks:qualityChecks()};
+ const target=selectedTask;const payload={session_id:target.session_id,prompt_id:target.prompt_id,outcome:$('outcome').value,first_attempt:$('first-attempt').value,note:$('note').value,rubric:$('rubric').value,rubric_version:rubrics.find(r=>r.id===$('rubric').value)?.version||'',checks:qualityChecks()};
  feedbackBusy=true;renderTasks();$('feedback-status').textContent='正在保存「'+taskName(target)+'」的反馈…';
  try{await api('/api/feedback',{method:'POST',body:JSON.stringify(payload)});reviewDrafts.delete(taskKey(target));await refresh();$('feedback-status').textContent='已保存「'+taskName(target)+'」的反馈：'+outcomeLabel(payload.outcome)}catch(e){$('feedback-status').textContent=e.message}finally{feedbackBusy=false;renderTasks()}
 };

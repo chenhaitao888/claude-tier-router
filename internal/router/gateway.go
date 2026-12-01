@@ -15,6 +15,7 @@ import (
 )
 
 type Gateway struct {
+	jev       *jevObserver
 	Config    Config
 	RunID     string
 	StartedAt time.Time
@@ -26,7 +27,7 @@ type Gateway struct {
 }
 
 func NewGateway(c Config, s *Store) *Gateway {
-	return &Gateway{Config: c, RunID: newID(), StartedAt: time.Now().UTC(), Store: s, Engine: NewEngine(), Logger: log.Default(),
+	return &Gateway{jev: newJevObserver(c.Jev.Enabled), Config: c, RunID: newID(), StartedAt: time.Now().UTC(), Store: s, Engine: NewEngine(), Logger: log.Default(),
 		Client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 60 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func newID() string {
@@ -93,6 +94,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
+	case r.Method == "GET" && r.URL.Path == "/api/jev-comparisons":
+		g.jevComparisons(w, r)
+	case r.Method == "POST" && r.URL.Path == "/api/jev-label":
+		g.jevLabel(w, r)
 	case r.Method == "GET" && r.URL.Path == "/api/summary":
 		v, err := g.Store.Summary(g.Config)
 		if err != nil {
@@ -125,7 +130,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "cooperation-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "cooperation-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -260,6 +265,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			classified = true
 		}
 		rec.Decision = Decide(g.Config, req, b, tier, reason, confidence)
+		g.observeJev(req, rec.ID, tier, reason, classified)
 		rec.Decision.ClassifierSkipReason = skip
 		if classified {
 			rec.Decision.Classifier = "low_model"

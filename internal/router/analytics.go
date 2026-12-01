@@ -68,6 +68,8 @@ func (s *UsageScope) finish() {
 }
 
 type Summary struct {
+	FirstAttemptRated  int                `json:"first_attempt_rated_tasks"`
+	FirstAttemptPassed int                `json:"first_attempt_passed_tasks"`
 	Cooperation        CooperationSummary `json:"cooperation"`
 	Requests           int                `json:"inference_requests"`
 	ClassifierRequests int                `json:"classifier_requests"`
@@ -320,6 +322,12 @@ func (s *Store) Summary(configs ...Config) (Summary, error) {
 	}
 	for _, f := range feedback {
 		if tasks[taskKey{f.Session, f.Prompt}] {
+			if f.FirstAttempt == "passed" || f.FirstAttempt == "rework" {
+				out.FirstAttemptRated++
+				if f.FirstAttempt == "passed" {
+					out.FirstAttemptPassed++
+				}
+			}
 			if f.Rubric != "" {
 				out.EvidenceReviews++
 				switch f.Outcome {

@@ -156,5 +156,12 @@
     "timeout_ms": 2000,
     "max_chars": 6000
   },
+  "jev": {
+    "enabled": false,
+    "endpoint": "https://openrouter.ai/api/alpha/decisions",
+    "model": "typesafe/jev-1.14",
+    "api_key_env": "OPENROUTER_API_KEY",
+    "rule_sample_percent": 10
+  },
   "store_task_summaries": false
 }

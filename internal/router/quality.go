@@ -48,6 +48,9 @@ func QualityRubrics() []Rubric {
 // Evidence is supplied by the reviewer, not automatically asserted to be true.
 // A missing check or unrun test must never silently become a passing task.
 func (f *Feedback) validateQuality() error {
+	if f.FirstAttempt != "" && f.FirstAttempt != "unknown" && f.FirstAttempt != "passed" && f.FirstAttempt != "rework" {
+		return errors.New("invalid first_attempt")
+	}
 	if f.Rubric == "" {
 		if len(f.Checks) > 0 || f.RubricVersion != "" {
 			return errors.New("rubric required for evidence checks")

@@ -62,6 +62,9 @@ func run(args []string) error {
 	if command == "check" {
 		fmt.Println("Configuration valid; mode:", c.Mode)
 		fmt.Printf("Local question summaries: %t (max %d characters).\n", c.StoreTaskSummaries, router.TaskSummaryChars)
+		if c.Jev.Enabled {
+			fmt.Println("OpenRouter Jev decision comparison enabled (observation only).")
+		}
 		if c.High.Prices == nil || c.Low.Prices == nil {
 			fmt.Println("Prices not fully configured: costs remain unknown.")
 		}
