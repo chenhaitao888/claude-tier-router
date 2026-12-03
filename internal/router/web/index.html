@@ -3,10 +3,24 @@
 <title>Claude Tier Router · 路由观察台</title>
 <style>
 :root{color-scheme:dark;--bg:#0c1017;--panel:#131a25;--line:#283345;--muted:#9cacc1;--ink:#edf3fc;--mint:#80e2be;--violet:#b5a1ff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.65 ui-sans-serif,system-ui,-apple-system,sans-serif}main{max-width:1400px;margin:auto;padding:34px 32px 64px}header{display:flex;justify-content:space-between;align-items:start;gap:20px}.eyebrow{font-size:11px;color:var(--mint);letter-spacing:.18em}h1{font-size:32px;letter-spacing:-.03em;margin:6px 0}h2{font-size:17px;margin:0}p{color:var(--muted);margin:8px 0}.badge{border:1px solid var(--line);border-radius:20px;padding:5px 12px;color:var(--mint);font-size:12px}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:25px 0}input,select,textarea,button{font:inherit;color:var(--ink);background:#101722;border:1px solid var(--line);border-radius:7px;padding:9px 12px}input{width:280px}button{cursor:pointer}button:hover{border-color:var(--mint)}button.primary{background:var(--mint);color:#10271e;font-weight:650}#message{color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:22px 0}.card,.section{border:1px solid var(--line);border-radius:12px;background:var(--panel)}.card{padding:20px}.label{color:var(--muted);font-size:12px}.value{font-size:30px;line-height:1.4;font-variant-numeric:tabular-nums;letter-spacing:-.03em}.sub{font-size:12px;color:var(--muted)}.section{margin-top:20px;overflow:hidden}.section-head{padding:20px 22px;display:flex;justify-content:space-between;align-items:center;gap:15px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:13px 20px;border-top:1px solid var(--line);font-size:12px}th{color:var(--muted);font-weight:500}tr:hover td{background:#172130}.tier{font-size:11px;padding:3px 8px;border-radius:5px;display:inline-block;background:#293044;color:var(--violet)}.tier.low{color:var(--mint);background:#15342e}.why{white-space:normal;max-width:300px;min-width:180px}.smallbtn{padding:4px 9px;font-size:12px}.empty{padding:32px;text-align:center;color:var(--muted)}.bar{height:6px;background:var(--violet);border-radius:5px;margin:12px 0 7px;overflow:hidden}.bar span{display:block;height:100%;background:var(--mint)}.feedback{display:grid;grid-template-columns:1fr 1fr 130px 2fr auto;gap:10px;padding:0 22px 22px}.feedback input{width:100%;min-width:0}dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(900px,94vw)}dialog::backdrop{background:#0009}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.warn{color:#f2bd7b}.foot{font-size:12px;margin-top:20px}@media(max-width:850px){main{padding:22px 16px}.cards{grid-template-columns:repeat(2,1fr)}header{display:block}.feedback{grid-template-columns:1fr 1fr}.value{font-size:25px}.badge{display:inline-block;margin-top:10px}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.65 ui-sans-serif,system-ui,-apple-system,sans-serif}main{max-width:1400px;margin:auto;padding:34px 32px 64px}header{display:flex;justify-content:space-between;align-items:start;gap:20px}.eyebrow{font-size:11px;color:var(--mint);letter-spacing:.18em}h1{font-size:32px;letter-spacing:-.03em;margin:6px 0}h2{font-size:17px;margin:0}p{color:var(--muted);margin:8px 0}.badge{border:1px solid var(--line);border-radius:20px;padding:5px 12px;color:var(--mint);font-size:12px}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:25px 0}input,select,textarea,button{font:inherit;color:var(--ink);background:#101722;border:1px solid var(--line);border-radius:7px;padding:9px 12px}input{width:280px}button{cursor:pointer}button:hover{border-color:var(--mint)}button.primary{background:var(--mint);color:#10271e;font-weight:650}#message{color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:22px 0}.card,.section{border:1px solid var(--line);border-radius:12px;background:var(--panel)}.card{padding:20px}.label{color:var(--muted);font-size:12px}.value{font-size:30px;line-height:1.4;font-variant-numeric:tabular-nums;letter-spacing:-.03em}.sub{font-size:12px;color:var(--muted)}.section{margin-top:20px;overflow:hidden}.section-head{padding:20px 22px;display:flex;justify-content:space-between;align-items:center;gap:15px}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:13px 20px;border-top:1px solid var(--line);font-size:12px}th{color:var(--muted);font-weight:500}tr:hover td{background:#172130}.tier{font-size:11px;padding:3px 8px;border-radius:5px;display:inline-block;background:#293044;color:var(--violet)}.tier.low{color:var(--mint);background:#15342e}.why{white-space:normal;max-width:300px;min-width:180px}.smallbtn{padding:4px 9px;font-size:12px}.empty{padding:32px;text-align:center;color:var(--muted)}.bar{height:6px;background:var(--violet);border-radius:5px;margin:12px 0 7px;overflow:hidden}.bar span{display:block;height:100%;background:var(--mint)}.feedback{display:grid;grid-template-columns:150px 1fr auto;gap:10px;padding:0 22px 22px}.feedback input{width:100%;min-width:0}dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(900px,94vw)}dialog::backdrop{background:#0009}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.warn{color:#f2bd7b}.foot{font-size:12px;margin-top:20px}@media(max-width:850px){main{padding:22px 16px}.cards{grid-template-columns:repeat(2,1fr)}header{display:block}.feedback{grid-template-columns:1fr 1fr}.value{font-size:25px}.badge{display:inline-block;margin-top:10px}}
 
 .share-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:0 22px 22px}.share-track{height:12px;border-radius:8px;display:flex;overflow:hidden;background:var(--line);margin:12px 0}.share-high{background:var(--violet)}.share-low{background:var(--mint)}.share-legend{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}.high-label{color:var(--violet)}.low-label{color:var(--mint)}.usage-note{padding:0 22px 18px;font-size:12px;color:var(--muted)}.costs{font-size:24px}.summary-hint{padding:12px 22px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}#history-cost{margin-top:6px}.usage-scope{max-width:240px}@media(max-width:650px){.share-grid{grid-template-columns:1fr}.section-head{align-items:start;flex-wrap:wrap}.costs{font-size:20px}.share-legend{font-size:12px}}
-.criteria{padding:0 22px 18px;display:grid;gap:12px}.criterion{display:grid;grid-template-columns:1fr 120px;gap:8px}.criterion textarea{grid-column:1/-1;min-height:66px;background:#101824;color:inherit;border:1px solid #2a394a;border-radius:8px;padding:10px;resize:vertical;width:100%}.criterion small{display:block;color:#9eb1c6;margin-top:5px}.quality-controls{padding:0 22px 14px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}.quality-controls select{max-width:100%}.task-title{display:block;font-size:15px;line-height:1.55;margin-bottom:5px;white-space:normal;overflow-wrap:anywhere}.task-sub{font-size:12px;color:var(--muted);line-height:1.6}.task-question{min-width:260px;max-width:440px}.task-actions{white-space:nowrap}.task-actions button{margin:3px}.review-target{margin:0 22px 18px;padding:16px;border:1px solid var(--mint);border-radius:10px;background:#102720}.review-target strong{display:block;font-size:18px;margin:6px 0;overflow-wrap:anywhere}.review-target details{font-size:12px;margin-top:10px;overflow-wrap:anywhere}.review-target p{margin:6px 0}.feedback{grid-template-columns:150px 1fr auto}.section>summary{cursor:pointer;list-style-position:inside}.title-form{display:grid;gap:14px}.title-form input{width:100%}#review-id{white-space:pre-wrap;overflow-wrap:anywhere}#feedback-status{padding:0 22px 14px;color:var(--mint)}[hidden]{display:none!important}@media(max-width:700px){.feedback{grid-template-columns:1fr}.task-question{min-width:200px}.review-target{margin:0 12px 12px}.review-target strong{font-size:16px}}.pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding:14px 22px;border-top:1px solid var(--line)}.pager label,.pager span{font-size:12px;color:var(--muted)}.pager select{padding:5px 9px}.pager button{padding:5px 10px}button:disabled{opacity:.45;cursor:default}</style>
+.criteria{padding:0 22px 18px;display:grid;gap:12px}.criterion{display:grid;grid-template-columns:1fr 120px;gap:8px}.criterion textarea{grid-column:1/-1;min-height:66px;background:#101824;color:inherit;border:1px solid #2a394a;border-radius:8px;padding:10px;resize:vertical;width:100%}.criterion small{display:block;color:#9eb1c6;margin-top:5px}.quality-controls{padding:0 22px 14px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}.quality-controls select{max-width:100%}.task-title{display:block;font-size:15px;line-height:1.55;margin-bottom:5px;white-space:normal;overflow-wrap:anywhere}.task-sub{font-size:12px;color:var(--muted);line-height:1.6}.task-question{min-width:260px;max-width:440px}.task-actions{white-space:nowrap}.task-actions button{margin:3px}.section>summary{cursor:pointer;list-style-position:inside}.title-form{display:grid;gap:14px}.title-form input{width:100%}#review-id{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}@media(max-width:700px){.feedback{grid-template-columns:1fr}.task-question{min-width:200px}}.pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;padding:14px 22px;border-top:1px solid var(--line)}.pager label,.pager span{font-size:12px;color:var(--muted)}.pager select{padding:5px 9px}.pager button{padding:5px 10px}button:disabled{opacity:.45;cursor:default}
+html{scrollbar-gutter:stable}
+html:has(dialog:modal){overflow:hidden}
+#task-dialog{width:min(1160px,95vw);max-height:88dvh;padding:0;box-shadow:0 18px 80px #0008}
+#task-dialog[open]{display:flex;flex-direction:column}
+#task-dialog[data-action="review"],#task-dialog[data-action="rename"]{width:min(760px,95vw)}
+.dialog-heading{flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line)}
+#task-dialog-body{overflow:auto;overscroll-behavior:contain;padding:18px 20px;min-height:0}
+#task-dialog .task-title{margin:0}#task-dialog-meta{margin:3px 0 16px}
+#task-dialog .feedback,#task-dialog .quality-controls,#task-dialog .criteria{padding-inline:0}
+#task-dialog [data-panel="review"] details{margin-bottom:16px;color:var(--muted)}
+#task-dialog .pager{padding:12px 0 0}#task-dialog .usage-note{padding:0 0 12px}
+#task-dialog-status{margin:8px 0 0;color:var(--muted)}#task-dialog-status:empty{display:none}
+#detail{max-height:85dvh;overscroll-behavior:contain}#detail #close{position:sticky;top:0}
+</style>
 <main>
 <header><div><div class="eyebrow">CLAUDE TIER ROUTER / LOCAL</div><h1>看清每一次模型选择</h1><p>逐请求路由、缓存成本与任务反馈，放在同一条时间线上。</p></div><span class="badge" id="mode">尚未连接</span></header>
 <div class="toolbar"><button type="button" id="refresh">刷新统计</button><span id="message" role="status">正在加载本地数据…</span></div>
@@ -20,16 +34,10 @@
 <div class="scroll"><table><thead><tr><th>问题 / 开始时间</th><th>会话</th><th>模型 / 请求数</th><th>本问题费用</th><th>响应状态 / 验收</th><th>操作</th></tr></thead><tbody id="task-rows"></tbody></table><div class="empty" id="tasks-empty">连接后显示问题列表。</div></div>
 <div class="pager" aria-label="问题列表分页"><label>每页 <select id="tasks-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="tasks-page-info"></span><button type="button" id="tasks-prev">上一页</button><button type="button" id="tasks-next">下一页</button></div>
 <div class="usage-note" id="task-privacy"></div><div class="usage-note" id="task-unattributed"></div></section>
-<section class="section" id="cooperation-section"><div class="section-head"><div><h2>设计与执行协作</h2><span class="sub" id="cooperation-scope">全部历史 · 按阶段统计</span></div><button id="cooperation-all" hidden>查看全部协作</button></div>
-<div class="usage-note" id="cooperation-summary"></div><div class="scroll"><table><thead><tr><th>阶段</th><th>Opus / Flash 请求</th><th>Flash 请求 / token 占比</th><th>完整用量 token / 覆盖</th><th>已记录费用</th><th>API 累计耗时</th></tr></thead><tbody id="cooperation-stages"></tbody></table></div>
-<div class="scroll"><table><thead><tr><th>子代理 / 角色</th><th>模型自报结果</th><th>上报时间</th><th>交回设计 / 要求修改</th></tr></thead><tbody id="cooperation-agents"></tbody></table></div>
+<section class="section" id="cooperation-section"><div class="section-head"><div><h2>设计与执行协作</h2><span class="sub" id="cooperation-scope">全部历史 · 按阶段统计</span></div></div>
+<div class="usage-note" id="cooperation-summary"></div><div class="scroll" id="all-stages" data-table="stage-table"></div>
 <div class="usage-note">执行完成与模型复核通过均为模型报告，不代替下方的人工验收。未回报、价格未知和用量不完整都会保留。API 累计耗时可能包含并行请求；问题总耗时在查看单个问题时显示。</div></section>
-<section class="section" id="review-section"><div class="section-head"><h2>问题验收</h2><span class="sub">反馈关联整次提问，重复保存会更新同一份评价</span></div>
-<div class="usage-note" id="review-empty">请先在“我的问题”中点击“评价此问题”。没有摘要的历史任务请先补充名称。</div>
-<div id="review-panel" hidden><div class="review-target"><span class="sub">正在评价这个问题</span><strong id="review-title"></strong><p class="task-sub" id="review-meta"></p><details><summary>查看完整关联标识</summary><div id="review-id"></div></details></div>
-<div class="quality-controls"><label>首次交付 <select id="first-attempt"><option value="unknown">未标注</option><option value="passed">一次通过</option><option value="rework">需要返工</option></select></label><label>验收标准 <select id="rubric"><option value="">快速人工评价</option></select></label><span class="sub" id="quality-evidence-summary"></span></div><div class="criteria" id="quality-checks"></div>
-<form id="feedback" class="feedback"><input id="session" type="hidden"><input id="prompt" type="hidden"><select id="outcome" aria-label="验收结果"><option value="unknown">未确定</option><option value="passed">通过</option><option value="failed">失败</option></select><input id="note" aria-label="验收备注" placeholder="这个问题的最终结果、返工原因或测试证据"><button id="review-save" class="primary" disabled>保存此问题的反馈</button></form>
-<div id="feedback-status" role="status"></div></div>
+<section class="section" id="review-section"><div class="section-head"><h2>问题验收</h2><span class="sub" id="quality-evidence-summary"></span></div>
 <div class="scroll"><table><thead><tr><th>已评价的问题</th><th>结果</th><th>备注</th><th>来源</th></tr></thead><tbody id="feedbackRows"></tbody></table></div></section>
 <section class="section" aria-labelledby="usage-heading"><div class="section-head"><div><h2 id="usage-heading">模型使用占比</h2><span class="sub">价格未知、公司套餐同样可统计</span></div><select id="usage-scope" class="usage-scope" aria-label="用量统计范围"><option value="all">全部任务请求</option><option value="main">主任务与子代理</option><option value="background">后台辅助与压缩</option><option value="classifier">路由分类器</option></select></div>
 <div class="share-grid"><div><div class="label">请求次数占比</div><div class="share-track" role="img" id="request-share-chart"><span class="share-high" id="request-high-bar"></span><span class="share-low" id="request-low-bar"></span></div><div class="share-legend"><span class="high-label" id="request-high-label">高级 —</span><span class="low-label" id="request-low-label">廉价 —</span></div></div>
@@ -42,7 +50,7 @@
 <div class="usage-note" id="jev-note"></div>
 <div class="scroll"><table><thead><tr><th>步骤 / 问题</th><th>现有建议</th><th>Jev 建议</th><th>实际执行</th><th>人工预期档位</th><th></th></tr></thead><tbody id="jev-rows"></tbody></table></div>
 <div class="pager"><label>每页 <select id="jev-page-size"><option>10</option><option selected>20</option><option>50</option></select> 条</label><span id="jev-page-info"></span><button id="jev-prev">上一页</button><button id="jev-next">下一页</button></div></section>
-<details class="section" id="request-details"><summary class="section-head"><h2>逐请求明细 · 展开排查</h2><span class="sub" id="cache">缓存数据尚未加载</span></summary><div class="quality-controls"><span class="sub" id="request-filter-label">全部请求</span><button type="button" id="clear-request-filter" hidden>显示全部请求</button></div><div class="scroll"><table><thead><tr><th>时间 / 类型</th><th>任务</th><th>模型选择</th><th>决策理由</th><th>费用 / 原币</th><th>耗时</th><th>传输</th><th></th></tr></thead><tbody id="rows"></tbody></table><div class="empty" id="empty">加载后显示请求。使用 demo 命令可以查看模拟数据。</div></div><div class="pager" aria-label="请求明细分页"><label>每页 <select id="records-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="records-page-info"></span><button type="button" id="records-prev">上一页</button><button type="button" id="records-next">下一页</button></div></details>
+<details class="section" id="request-details"><summary class="section-head"><h2>逐请求明细 · 展开排查</h2><span class="sub" id="cache">缓存数据尚未加载</span></summary><div class="quality-controls"><span class="sub" id="request-filter-label">全部请求</span></div><div class="scroll" id="all-records" data-table="record-table"><div class="empty" id="empty">加载后显示请求。使用 demo 命令可以查看模拟数据。</div></div><div class="pager" aria-label="请求明细分页"><label>每页 <select id="records-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="records-page-info"></span><button type="button" id="records-prev">上一页</button><button type="button" id="records-next">下一页</button></div></details>
 <section class="section"><div class="section-head"><h2>路由诊断</h2><select id="health-scope" aria-label="路由诊断范围"><option value="current">本次启动</option><option value="all">全部历史</option></select></div>
 <div class="usage-note" id="health-config"></div><div class="usage-note" id="health-scope-note"></div><div class="usage-note" id="exchange-rate">汇率未配置</div>
 <div class="usage-note" id="routing-health">连接后显示分类结果与切换限制。</div>
@@ -51,17 +59,45 @@
 
 <p class="foot">费用按请求发出时的价格快照核算，USD 与 CNY 分开记账；路由金额比较可按配置汇率折算，不影响原币种费用。“历史估算”使用当前配置和历史请求时间回算，保留原始记录；未知价格或缺失用量不会当作免费。金额尚未与供应商账单对账，模拟数据仅用于演示。</p>
 </main>
-<dialog id="detail"><button id="close">关闭</button><h2>请求与决策详情</h2><pre id="detailText"></pre></dialog>
-<dialog id="title-dialog"><form id="title-form" class="title-form"><h2>问题名称</h2><div class="sub" id="title-target"></div><input id="manual-title" aria-label="问题名称" maxlength="160" required><div class="sub">保存在本地，最多 80 个字；名称不会改变这个问题的关联标识。</div><div><button class="primary">保存名称</button><button type="button" id="cancel-title">取消</button></div><span id="title-status" role="status"></span></form></dialog>
+<dialog id="detail" aria-labelledby="detail-heading"><button id="close">关闭</button><h2 id="detail-heading">请求与决策详情</h2><pre id="detailText"></pre></dialog>
+<template id="stage-table"><table><thead><tr><th>阶段</th><th>Opus / Flash 请求</th><th>Flash 请求 / token 占比</th><th>完整用量 token / 覆盖</th><th>已记录费用</th><th>API 累计耗时</th></tr></thead><tbody></tbody></table></template>
+<template id="record-table"><table><thead><tr><th>时间 / 类型</th><th>任务</th><th>模型选择</th><th>决策理由</th><th>费用 / 原币</th><th>耗时</th><th>传输</th><th></th></tr></thead><tbody></tbody></table></template>
+<dialog id="task-dialog" aria-labelledby="task-dialog-heading" aria-describedby="task-dialog-title">
+  <div class="dialog-heading"><h2 id="task-dialog-heading"></h2><button type="button" id="task-dialog-close" autofocus>关闭</button></div>
+  <div id="task-dialog-body">
+    <strong class="task-title" id="task-dialog-title"></strong><p class="task-sub" id="task-dialog-meta"></p>
+    <div data-panel="review" hidden>
+      <details><summary>查看完整关联标识</summary><div id="review-id"></div></details>
+      <div class="quality-controls"><label>首次交付 <select id="first-attempt"><option value="unknown">未标注</option><option value="passed">一次通过</option><option value="rework">需要返工</option></select></label><label>验收标准 <select id="rubric"><option value="">快速人工评价</option></select></label></div><div class="criteria" id="quality-checks"></div>
+      <form id="feedback" class="feedback"><select id="outcome" aria-label="验收结果"><option value="unknown">未确定</option><option value="passed">通过</option><option value="failed">失败</option></select><input id="note" aria-label="验收备注" placeholder="这个问题的最终结果、返工原因或测试证据"><button id="review-save" class="primary">保存此问题的反馈</button></form>
+    </div>
+    <form data-panel="rename" hidden id="title-form" class="title-form">
+      <label>问题名称<input id="manual-title" maxlength="160" required></label><span class="sub">最多 80 个字</span>
+      <div><button class="primary">保存名称</button></div>
+    </form>
+    <div data-panel="cooperation" hidden>
+      <p id="task-cooperation-summary"></p>
+      <div class="scroll" id="task-stages" data-table="stage-table"></div>
+      <div class="scroll"><table><thead><tr><th>子代理 / 角色</th><th>模型自报结果</th><th>上报时间</th><th>交回设计 / 要求修改</th></tr></thead><tbody id="cooperation-agents"></tbody></table></div>
+    </div>
+    <div data-panel="requests" hidden>
+      <div class="scroll" id="task-records" data-table="record-table"></div>
+      <div id="task-records-status" role="status"></div><button id="task-records-retry" type="button" hidden>重新加载</button>
+      <div class="pager" aria-label="请求明细分页"><label>每页 <select id="taskrecords-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="taskrecords-page-info"></span><button type="button" id="taskrecords-prev">上一页</button><button type="button" id="taskrecords-next">下一页</button></div>
+    </div>
+    <p id="task-dialog-status" role="status"></p>
+  </div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id);
 sessionStorage.removeItem('router-token');
+for(const slot of document.querySelectorAll('[data-table]'))slot.prepend($(slot.dataset.table).content.cloneNode(true));
 const money=(x,currency='USD')=>x==null?'未知':(currency==='CNY'?'¥':'$')+x.toFixed(6);
 const pct=x=>x==null?'—':(100*x).toFixed(1)+'%';
 const amounts=values=>Object.entries(values||{}).sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount])=>money(amount,currency)).join(' · ');
-let summaryData=null;let rubrics=[];let taskData={tasks:[],total_tasks:0,unattributed_requests:0};let selectedTask=null;let requestFilter=null;let feedbackBusy=false;let titleTask=null;let infoData={};const reviewDrafts=new Map();const taskCache=new Map();
-const paging={jev:{page:1,page_size:20,total:0,total_pages:1},tasks:{page:1,page_size:20,total:0,total_pages:1},records:{page:1,page_size:20,total:0,total_pages:1}};
-let tasksLoad=0,recordsLoad=0,healthLoad=0;let cooperationTask=null;
+let summaryData=null;let rubrics=[];let taskData={tasks:[],total_tasks:0,unattributed_requests:0};let taskView=null;const pendingEdits=new Set();let infoData={};const reviewDrafts=new Map();const taskCache=new Map();
+const paging={taskrecords:{page:1,page_size:20,total:0,total_pages:1},jev:{page:1,page_size:20,total:0,total_pages:1},tasks:{page:1,page_size:20,total:0,total_pages:1},records:{page:1,page_size:20,total:0,total_pages:1}};
+let tasksLoad=0,recordsLoad=0,healthLoad=0;
 const stageNames={coordination:'设计 / 分析 / 统筹',execution:'按方案执行',review:'独立验收',direct:'低档主会话直办',delivery:'委派后收尾',routing:'路由分类'};
 const delegationLabel=r=>r.cooperation?.delegation_observed===true?'已观察到委派':r.cooperation?.delegation_observed===false?'本次请求前未观察到委派':'';
 const cooperationOutcomes={running:'执行中 / 尚未回报',completed:'执行完成（模型自报）',needs_design:'交回设计',needs_parent_write:'正文已生成，交由主会话写入',blocked:'受阻',passed:'复核通过（模型报告）',changes_required:'要求修改',unstructured:'未识别结构化结果'};
@@ -82,39 +118,69 @@ function questionReviewText(task){
  const review=ran?'高档复核请求已派发':started?'已启动复核子代理，尚无高档请求':'未观察到高档复核子代理';
  return ' 新问题重新分类建议高级档 · 主会话保留 Flash 历史 · '+review+(q.hinted?' · 工具调用时已提示复核':'')+(q.stop_nudge?' · 收尾时已提示复核':'')+'。';
 }
-function renderCooperation(){
- const current=cooperationTask?(taskCache.get(taskKey(cooperationTask))||cooperationTask):null;
- const stages=current?.cooperation_stages||(!current?summaryData?.cooperation?.stages:{} )||{};
- $('cooperation-scope').textContent=current?'当前问题：'+taskName(current)+' · 会话 '+current.session_id.slice(0,8)+(current.continuation_count?' · 合并 '+current.continuation_count+' 次后台续跑':'')+' · 总耗时 '+(current.elapsed_ms/1000).toFixed(1)+'s':'全部历史 · 按阶段统计';
- $('cooperation-all').hidden=!current;$('cooperation-stages').replaceChildren();$('cooperation-agents').replaceChildren();
- for(const key of ['coordination','direct','execution','review','delivery','routing']){const s=stages[key];if(!s)continue;const u=s.usage;const tr=document.createElement('tr');cell(tr,stageNames[key]);cell(tr,u.high.requests+' / '+u.low.requests+(s.undispatched_requests?'；未派发 '+s.undispatched_requests:''));cell(tr,pct(u.low.request_share)+' / '+pct(u.low.token_share));cell(tr,u.total_tokens.toLocaleString()+' / '+u.token_requests+' 次完整，'+u.missing_token_requests+' 次不完整');cell(tr,(amounts(s.costs)||'暂无已核算费用')+(s.unknown_cost_requests?'；'+s.unknown_cost_requests+' 次费用未知':''),'why');cell(tr,(s.request_duration_ms/1000).toFixed(2)+'s');$('cooperation-stages').append(tr)}
+function renderCooperation(current=null){
+ const stages=(current?current.cooperation_stages:summaryData?.cooperation?.stages)||{};
+ const stageRows=$(current?'task-stages':'all-stages').querySelector('tbody');
+ stageRows.replaceChildren();
+ for(const key of ['coordination','direct','execution','review','delivery','routing']){const s=stages[key];if(!s)continue;const u=s.usage;const tr=document.createElement('tr');cell(tr,stageNames[key]);cell(tr,u.high.requests+' / '+u.low.requests+(s.undispatched_requests?'；未派发 '+s.undispatched_requests:''));cell(tr,pct(u.low.request_share)+' / '+pct(u.low.token_share));cell(tr,u.total_tokens.toLocaleString()+' / '+u.token_requests+' 次完整，'+u.missing_token_requests+' 次不完整');cell(tr,(amounts(s.costs)||'暂无已核算费用')+(s.unknown_cost_requests?'；'+s.unknown_cost_requests+' 次费用未知':''),'why');cell(tr,(s.request_duration_ms/1000).toFixed(2)+'s');stageRows.append(tr)}
  if(current){
-  const runs=current.cooperation_runs||[];for(const run of runs){const tr=document.createElement('tr');cell(tr,run.agent_id.slice(0,12)+' / '+(run.role==='executor'?'执行':'验收'));cell(tr,cooperationOutcomes[run.status]||run.status);cell(tr,new Date(run.updated_at).toLocaleString());cell(tr,run.needs_design_reports+' / '+run.changes_required_reports);$('cooperation-agents').append(tr)}
-  $('cooperation-summary').textContent=runs.length+' 个已关联子代理；人工验收：'+outcomeLabel(current.feedback?.outcome)+'。这里展示整次提问的协作记录。'+(!runs.length&&!stages.execution&&!stages.review&&(stages.coordination||stages.direct)?' 尚未观察到执行或验收子代理；启用协作模式不等于已经委派，未委派的具体原因无法从账本判断。':'')+delegationCheckText(current)+questionReviewText(current);
+  $('cooperation-agents').replaceChildren();const runs=current.cooperation_runs||[];for(const run of runs){const tr=document.createElement('tr');cell(tr,run.agent_id.slice(0,12)+' / '+(run.role==='executor'?'执行':'验收'));cell(tr,cooperationOutcomes[run.status]||run.status);cell(tr,new Date(run.updated_at).toLocaleString());cell(tr,run.needs_design_reports+' / '+run.changes_required_reports);$('cooperation-agents').append(tr)}
+  $('task-cooperation-summary').textContent=runs.length+' 个已关联子代理；人工验收：'+outcomeLabel(current.feedback?.outcome)+'。这里展示整次提问的协作记录。'+(!runs.length&&!stages.execution&&!stages.review&&(stages.coordination||stages.direct)?' 尚未观察到执行或验收子代理；启用协作模式不等于已经委派，未委派的具体原因无法从账本判断。':'')+delegationCheckText(current)+questionReviewText(current);
  }else{const s=summaryData?.cooperation;const count=Object.keys(stages).length;$('cooperation-summary').textContent=count?'执行子代理 '+s.execution_agents+' 个 · 验收子代理 '+s.review_agents+' 个 · 交回设计 '+s.needs_design_reports+' 次 · 要求修改 '+s.changes_required_reports+' 次 · 观测到继续执行 '+s.observed_resumes+' 次。点击问题行的“协作详情”查看各子任务。':'尚无协作记录。使用 router claude -cooperate 启动；普通自动路由仍可照常使用。'}
 }
-$('cooperation-all').onclick=()=>{cooperationTask=null;renderCooperation()};
 const taskKey=t=>JSON.stringify([t.session_id,t.root_prompt_id||t.prompt_id]);
 const taskName=t=>t?.label?.title?(t.label.title+(t.label.truncated?'…':'')):'历史问题（未记录摘要）';
 const outcomeLabel=value=>({passed:'通过',failed:'失败',unknown:'未确定'})[value]||'未评价';
 const taskTime=t=>new Date(t.started_at).toLocaleString();
 function taskFor(record){return taskCache.get(taskKey(record))}
-function updateReviewTarget(){
- $('review-panel').hidden=!selectedTask;$('review-empty').hidden=!!selectedTask;$('review-save').disabled=!selectedTask||feedbackBusy;
- if(!selectedTask)return;
- $('review-title').textContent=taskName(selectedTask);
- $('review-meta').textContent=taskTime(selectedTask)+' · 会话 '+selectedTask.session_id.slice(0,8)+' · '+selectedTask.main_requests+' 次主请求'+(selectedTask.classifier_requests?' + '+selectedTask.classifier_requests+' 次分类调用':'')+'；本次评价覆盖整道问题的最终结果。';
- $('review-id').textContent='会话 ID：'+selectedTask.session_id+'\n提问 ID：'+selectedTask.prompt_id;
+function reviewValues(){
+ return {outcome:$('outcome').value,first_attempt:$('first-attempt').value,note:$('note').value,rubric:$('rubric').value,checks:qualityChecks()};
 }
-function chooseTask(task){
- if(feedbackBusy||!task.label)return;
- if(selectedTask)reviewDrafts.set(taskKey(selectedTask),{note:$('note').value,outcome:$('outcome').value,first_attempt:$('first-attempt').value,rubric:$('rubric').value,checks:qualityChecks()});
- selectedTask=task;const saved=reviewDrafts.get(taskKey(task))||task.feedback;
- $('session').value=task.session_id;$('prompt').value=task.prompt_id;$('note').value=saved?.note||'';$('outcome').value=saved?.outcome||'unknown';$('first-attempt').value=saved?.first_attempt||'unknown';$('rubric').value=saved?.rubric||'';renderCriteria(saved?.checks||[]);
- $('feedback-status').textContent='';updateReviewTarget();$('review-section').scrollIntoView({behavior:'smooth',block:'start'});
+function rowButton(key,action){
+ const row=Array.from($('task-rows').rows).find(tr=>tr.dataset.taskKey===key);
+ return row?.querySelector('[data-action="'+action+'"]');
 }
-function editTaskTitle(task){if(feedbackBusy)return;titleTask=task;$('manual-title').value=task.label?.title||'';$('title-target').textContent=taskTime(task)+' · 会话 '+task.session_id.slice(0,8)+' · 提问 '+task.prompt_id.slice(0,8);$('title-status').textContent='';$('title-dialog').showModal();$('manual-title').focus()}
+function openTaskDialog(task,action,button){
+ const dialog=$('task-dialog');
+ taskView={task,action};
+ dialog.dataset.action=action;
+ $('task-dialog-heading').textContent=button.textContent;
+ $('task-dialog-title').textContent=taskName(task);
+ const meta=[taskTime(task),'会话 '+task.session_id.slice(0,8),'提问 '+task.prompt_id.slice(0,12)];
+ if(action==='review')meta.push(task.main_requests+' 次主请求');
+ if(action==='cooperation')meta.push('总耗时 '+(task.elapsed_ms/1000).toFixed(1)+'s');
+ if(task.continuation_count)meta.push('合并 '+task.continuation_count+' 次后台续跑');
+ $('task-dialog-meta').textContent=meta.join(' · ');
+ $('task-dialog-status').textContent='';
+ for(const panel of dialog.querySelectorAll('[data-panel]'))panel.hidden=panel.dataset.panel!==action;
+ if(action==='review'){
+  $('review-save').disabled=false;
+  const saved=reviewDrafts.get(taskKey(task))||task.feedback;
+  $('review-id').textContent='会话 ID：'+task.session_id+'\n提问 ID：'+task.prompt_id;
+  $('review-id').parentElement.open=false;
+  $('note').value=saved?.note||'';$('outcome').value=saved?.outcome||'unknown';$('first-attempt').value=saved?.first_attempt||'unknown';
+  $('rubric').value=saved?.rubric||'';renderCriteria(saved?.checks||[]);
+ }else if(action==='rename'){
+  $('title-form').querySelector('button').disabled=false;
+  $('manual-title').value=task.label?.title||'';
+ }else if(action==='cooperation'){
+  renderCooperation(task);
+ }
+ dialog.showModal();
+ $('task-dialog-body').scrollTop=0;
+ if(action==='rename')$('manual-title').focus({preventScroll:true});
+ if(action==='requests'){paging.taskrecords.page=1;loadTaskRecords()}
+}
+$('task-dialog-close').onclick=()=>$('task-dialog').close();
+$('task-dialog').onclose=()=>{
+ if(!taskView||$('task-dialog').open)return;
+ const {task,action,saved}=taskView;
+ if(action==='review'&&!saved)reviewDrafts.set(taskKey(task),reviewValues());
+ taskView=null;
+ rowButton(taskKey(task),action)?.focus({preventScroll:true});
+};
 function renderTasks(){
+ const focused=document.activeElement,focusedAction=focused?.dataset.action,focusedKey=focused?.closest('tr')?.dataset.taskKey;
  $('task-rows').replaceChildren();$('tasks-empty').hidden=taskData.tasks.length>0;$('task-count').textContent='共 '+taskData.total_tasks+' 个问题';
  $('task-privacy').textContent=infoData.task_summaries_enabled?'已开启本地问题摘要：记录提问前 80 个字。相同问题在不同会话中分别显示。':'未开启自动问题摘要；可为历史任务手动填写名称。';
  $('task-unattributed').textContent='另有 '+taskData.unattributed_requests+' 次后台或未关联请求，不作为可评价问题。问题费用包含已关联的后台与分类调用；未知费用和历史估算单独标注。';
@@ -125,22 +191,28 @@ function renderTasks(){
   cell(tr,'Opus '+t.high_requests+' / Flash '+t.low_requests+' 次'+(t.classifier_requests?' · 分类 '+t.classifier_requests+' 次':''));
   let cost=amounts(t.costs)||'暂无已核算费用';if(Object.keys(t.retrospective_estimated_costs||{}).length)cost+='；历史估算 '+amounts(t.retrospective_estimated_costs);if(t.unknown_cost_requests)cost+='；'+t.unknown_cost_requests+' 条费用未知';cell(tr,cost,'why');
   cell(tr,(states[t.state]||t.state)+' / '+outcomeLabel(t.feedback?.outcome));const actions=cell(tr,'','task-actions');
-  const review=document.createElement('button');review.className='smallbtn task-review';review.textContent=t.feedback?'更新评价':'评价此问题';review.disabled=!t.label||feedbackBusy;review.onclick=()=>chooseTask(t);
-  const records=document.createElement('button');records.className='smallbtn';records.textContent='查看请求';records.onclick=()=>showTaskRequests(t);
-  const rename=document.createElement('button');rename.className='smallbtn';rename.textContent=t.label?'改名称':'补充名称';rename.disabled=feedbackBusy;rename.onclick=()=>editTaskTitle(t);actions.append(review,' ',records,' ',rename);
-  if(Object.keys(t.cooperation_stages||{}).length){const coop=document.createElement('button');coop.className='smallbtn';coop.textContent='协作详情';coop.onclick=()=>{cooperationTask=t;renderCooperation();$('cooperation-section').scrollIntoView({behavior:'smooth',block:'start'})};actions.append(' ',coop)}$('task-rows').append(tr);
+  const buttons=[['review',t.feedback?'更新评价':'评价此问题'],['requests','查看请求'],['rename',t.label?'改名称':'补充名称']];
+  if(Object.keys(t.cooperation_stages||{}).length)buttons.push(['cooperation','协作详情']);
+  for(const [action,label] of buttons){
+   const button=document.createElement('button');button.type='button';button.className=action==='review'?'smallbtn task-review':'smallbtn';
+   button.dataset.action=action;button.textContent=label;button.setAttribute('aria-haspopup','dialog');
+   button.disabled=(action==='review'&&!t.label)||pendingEdits.has(JSON.stringify([taskKey(t),action]));
+   if(action==='review'&&!t.label)button.title='先补充问题名称，再评价';
+   button.onclick=()=>openTaskDialog(t,action,button);actions.append(button,' ');
+  }
+  $('task-rows').append(tr);
  }
- if(selectedTask){const current=taskFor(selectedTask);if(current)selectedTask=current}updateReviewTarget();
+ if(focusedKey&&focusedAction)rowButton(focusedKey,focusedAction)?.focus({preventScroll:true});
 }
-function renderRecords(records){
- $('rows').replaceChildren();$('empty').hidden=records.length>0;
- $('request-filter-label').textContent=requestFilter?'当前问题：'+taskName(requestFilter)+' · 会话 '+requestFilter.session_id.slice(0,8)+' · 共 '+paging.records.total+' 条':'全部请求 · 共 '+paging.records.total+' 条 · 每条明细仅供排查';$('clear-request-filter').hidden=!requestFilter;
+function renderRecords(records,host){
+ const rows=host.querySelector('tbody');
+ rows.replaceChildren();
  for(const r of records){
   const tr=document.createElement('tr');const kind=r.kind==='classifier'?'路由分类器':({main:'主请求',subagent:'子代理',auxiliary:'后台辅助',compaction:'上下文压缩'}[r.request_class]||r.request_class||'类别未记录');cell(tr,new Date(r.started_at).toLocaleTimeString()+' / '+kind);const t=r.task_label?{label:r.task_label}:taskFor(r);cell(tr,r.prompt_id?(t?taskName(t):'未命名问题 '+(r.root_prompt_id||r.prompt_id).slice(0,12)):'未关联问题（无问题 ID）','why');
   const td=cell(tr,r.kind==='classifier'?'分类器实际执行：':'推荐 '+tier(r.decision.recommended)+'；实际 ');const badge=document.createElement('span');badge.className='tier '+(r.actual_tier==='low'?'low':'');badge.textContent=tier(r.actual_tier);td.append(badge);
   cell(tr,(r.cooperation?(stageNames[r.cooperation.stage]||r.cooperation.stage)+' · ':'')+(delegationLabel(r)?delegationLabel(r)+' · ':'')+(followupLabels[r.cooperation?.followup]?followupLabels[r.cooperation.followup]+' · ':'')+(r.decision.reasons||[]).map(x=>cooperationReasons[x]||reasons[x]||x).join(' · '),'why');const estimate=r.retrospective_estimate;const cost=cell(tr,r.cost_amount!=null?money(r.cost_amount,r.cost_currency):r.cost_usd!=null?money(r.cost_usd):estimate?money(estimate.amount,estimate.currency)+' · 历史估算':'未知');cost.title=r.cost_status;
   cell(tr,(r.duration_ms/1000).toFixed(2)+'s');cell(tr,(cooperationReasons[r.error]||reasons[r.error]||r.error)||(r.stop_reason==='max_tokens'?'达到输出上限':r.stop_reason==='model_context_window_exceeded'?'达到上下文上限':r.complete?'传输完整':'进行中'));
-  const action=cell(tr,'');const detail=document.createElement('button');detail.className='smallbtn';detail.textContent='详情';detail.onclick=()=>{$('detailText').textContent=JSON.stringify(r,null,2);$('detail').showModal()};action.append(detail);$('rows').append(tr);
+  const action=cell(tr,'');const detail=document.createElement('button');detail.className='smallbtn';detail.textContent='详情';detail.onclick=()=>{$('detailText').textContent=JSON.stringify(r,null,2);$('detail').showModal()};action.append(detail);rows.append(tr);
  }
 }
 const jevTiers={high:'高级',low:'低档',uncertain:'信息不足',unavailable:'分类未成功'};
@@ -198,16 +270,29 @@ async function loadTasks(){
  taskData=data;for(const t of data.tasks)taskCache.set(taskKey(t),t);applyPage('tasks',data);renderTasks();
 }
 async function loadRecords(){
- const version=++recordsLoad;const query=pageQuery('records');const filter=requestFilter;
- if(filter){query.set('session_id',filter.session_id);query.set('prompt_id',filter.prompt_id)}
- const data=await api((filter?'/api/task-records?':'/api/records?')+query);if(version!==recordsLoad)return;
- applyPage('records',data);renderRecords(data.records);
+ const version=++recordsLoad,data=await api('/api/records?'+pageQuery('records'));
+ if(version!==recordsLoad)return;
+ applyPage('records',data);renderRecords(data.records,$('all-records'));
+ $('empty').hidden=data.records.length>0;$('request-filter-label').textContent='全部请求 · 共 '+data.total+' 条';
 }
-async function showTaskRequests(task,reveal=true){
- try{requestFilter=task;paging.records.page=1;await loadRecords();if(reveal){$('request-details').open=true;$('request-details').scrollIntoView({behavior:'smooth',block:'start'})}}catch(e){$('message').textContent=e.message}
+let taskRecordsLoad=0;
+async function loadTaskRecords(){
+ const view=taskView,version=++taskRecordsLoad;
+ if(view?.action!=='requests')return;
+ const query=pageQuery('taskrecords');query.set('session_id',view.task.session_id);query.set('prompt_id',view.task.prompt_id);
+ const status=$('task-records-status'),pager=$('taskrecords-page-info').closest('.pager');
+ $('task-records').querySelector('tbody').replaceChildren();status.textContent='正在加载请求…';pager.hidden=true;$('task-records-retry').hidden=true;
+ try{
+  const data=await api('/api/task-records?'+query);
+  if(taskView!==view||version!==taskRecordsLoad)return;
+  applyPage('taskrecords',data);renderRecords(data.records,$('task-records'));status.textContent=data.total?'':'这个问题暂无请求。';pager.hidden=false;
+ }catch(e){
+  if(taskView!==view||version!==taskRecordsLoad)return;
+  status.textContent=e.message;$('task-records-retry').hidden=false;
+ }
 }
-for(const kind of ['tasks','records','jev']){
- const load=kind==='tasks'?loadTasks:kind==='jev'?loadJev:loadRecords;
+$('task-records-retry').onclick=loadTaskRecords;
+for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev:loadJev,taskrecords:loadTaskRecords})){
  const change=async()=>{try{await load()}catch(e){$('message').textContent=e.message}};
  $(kind+'-page-size').onchange=()=>{paging[kind].page_size=Number($(kind+'-page-size').value);paging[kind].page=1;change()};
  $(kind+'-prev').onclick=()=>{paging[kind].page=Math.max(1,paging[kind].page-1);change()};
@@ -302,14 +387,41 @@ async function refresh(){
 $('health-scope').onchange=async()=>{try{await loadHealth()}catch(e){$('message').textContent=e.message;$('health-scope-note').textContent='诊断加载失败，请刷新重试。'}};
 $('usage-scope').onchange=renderUsage;$('rubric').onchange=()=>renderCriteria();
 $('refresh').onclick=refresh;$('close').onclick=()=>$('detail').close();
-$('feedback').onsubmit=async e=>{
- e.preventDefault();if(!selectedTask||feedbackBusy){$('feedback-status').textContent='请先选择要评价的问题。';return}
- const target=selectedTask;const payload={session_id:target.session_id,prompt_id:target.prompt_id,outcome:$('outcome').value,first_attempt:$('first-attempt').value,note:$('note').value,rubric:$('rubric').value,rubric_version:rubrics.find(r=>r.id===$('rubric').value)?.version||'',checks:qualityChecks()};
- feedbackBusy=true;renderTasks();$('feedback-status').textContent='正在保存「'+taskName(target)+'」的反馈…';
- try{await api('/api/feedback',{method:'POST',body:JSON.stringify(payload)});reviewDrafts.delete(taskKey(target));await refresh();$('feedback-status').textContent='已保存「'+taskName(target)+'」的反馈：'+outcomeLabel(payload.outcome)}catch(e){$('feedback-status').textContent=e.message}finally{feedbackBusy=false;renderTasks()}
-};
-$('clear-request-filter').onclick=async()=>{requestFilter=null;paging.records.page=1;try{await loadRecords()}catch(e){$('message').textContent=e.message}};
-$('cancel-title').onclick=()=>$('title-dialog').close();
-$('title-form').onsubmit=async e=>{e.preventDefault();if(!titleTask)return;const target=titleTask;const button=$('title-form').querySelector('button');button.disabled=true;try{await api('/api/task-title',{method:'POST',body:JSON.stringify({session_id:target.session_id,prompt_id:target.prompt_id,title:$('manual-title').value})});$('title-dialog').close();await refresh()}catch(e){$('title-status').textContent=e.message}finally{button.disabled=false}};
+// Handle a single Escape on the focused dialog, including stacked request details.
+for(const dialog of [$('detail'),$('task-dialog')]){
+ dialog.onkeydown=event=>{
+  if(event.key==='Escape'){
+   event.preventDefault();event.stopPropagation();
+   if(!event.repeat)dialog.close();
+  }
+ };
+}
+async function saveTaskEdit(event){
+ event.preventDefault();
+ const view=taskView;if(!view)return;
+ const review=event.currentTarget.id==='feedback';
+ if(view.action!==(review?'review':'rename'))return;
+ const key=taskKey(view.task),pending=JSON.stringify([key,view.action]);
+ if(pendingEdits.has(pending))return;
+ const values=review?reviewValues():{title:$('manual-title').value};
+ if(review)values.rubric_version=rubrics.find(r=>r.id===values.rubric)?.version||'';
+ pendingEdits.add(pending);
+ const opener=rowButton(key,view.action);if(opener)opener.disabled=true;
+ const submit=event.currentTarget.querySelector('button');submit.disabled=true;
+ $('task-dialog-status').textContent='正在保存…';
+ try{
+  await api(review?'/api/feedback':'/api/task-title',{method:'POST',body:JSON.stringify({...values,session_id:view.task.session_id,prompt_id:view.task.prompt_id})});
+  view.saved=true;if(review)reviewDrafts.delete(key);
+  await refresh();
+  if(taskView===view&&$('task-dialog').open)$('task-dialog').close();
+ }catch(e){
+  $(taskView===view?'task-dialog-status':'message').textContent=e.message;
+ }finally{
+  pendingEdits.delete(pending);if(taskView===view)submit.disabled=false;
+  const opener=rowButton(key,view.action);if(opener)opener.disabled=false;
+ }
+}
+$('feedback').onsubmit=saveTaskEdit;$('title-form').onsubmit=saveTaskEdit;
+
 refresh();
 </script></html>
