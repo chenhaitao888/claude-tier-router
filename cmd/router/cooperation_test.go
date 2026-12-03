@@ -146,3 +146,41 @@ func TestCooperativeBatchHooksPreserveClientSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionReviewHooksPreserveUserHooks(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		c := router.Config{Classifier: router.ClassifierConfig{Enabled: true}, Cooperation: router.CooperationConfig{Enabled: true, BatchTools: map[string]string{}, DisableLockedQuestionReview: disabled}}
+		args, cleanup, err := launchArgs([]string{"--settings", `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo original"}]}]}}`}, c, "http://127.0.0.1:8787")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(args[1])
+		cleanup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct {
+			Hooks map[string][]struct {
+				Matcher string
+				Hooks   []struct{ URL, Command string }
+			}
+		}
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			t.Fatal(err)
+		}
+		stop, pre := settings.Hooks["Stop"], settings.Hooks["PreToolUse"]
+		if len(stop) == 0 || stop[0].Hooks[0].Command != "echo original" {
+			t.Fatal("original Stop hook was lost", settings)
+		}
+		if disabled {
+			if len(stop) != 1 || len(pre) != 0 {
+				t.Fatal("disabled review registered hooks", settings)
+			}
+		} else if len(stop) != 2 || len(pre) != 1 || stop[1].Matcher != "" ||
+			pre[0].Matcher != router.QuestionReviewToolMatcher ||
+			pre[0].Hooks[0].URL != "http://127.0.0.1:8787"+router.QuestionReviewHookPath ||
+			stop[1].Hooks[0].URL != pre[0].Hooks[0].URL {
+			t.Fatal(settings)
+		}
+	}
+}

@@ -130,7 +130,11 @@ func launchArgs(existing []string, c router.Config, address string) ([]string, f
 	}
 	cleanup := func() { os.RemoveAll(dir) }
 	if c.Cooperation.Enabled {
-		args, err = cooperativeLaunch(args, settings, address, dir, c.Cooperation)
+		cooperation := c.Cooperation
+		if !c.Classifier.Enabled {
+			cooperation.DisableLockedQuestionReview = true
+		}
+		args, err = cooperativeLaunch(args, settings, address, dir, cooperation)
 		if err != nil {
 			cleanup()
 			return nil, nil, err

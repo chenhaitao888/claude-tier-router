@@ -86,6 +86,7 @@ func (s *Store) SaveTaskLabel(label TaskLabel, replace bool) error {
 
 type taskKey struct{ Session, Prompt string }
 type TaskSummary struct {
+	QuestionReview     *QuestionReview              `json:"question_review,omitempty"`
 	ContinuationCount  int                          `json:"continuation_count,omitempty"`
 	BatchChecks        []BatchCheck                 `json:"batch_checks,omitempty"`
 	ExecutorCallFailed bool                         `json:"executor_call_failed,omitempty"`
@@ -260,6 +261,9 @@ func (s *Store) allTasks(c Config) (TaskList, error) {
 		}
 	}
 	if err = s.addDelegationChecks(groups, continuations); err != nil {
+		return result, err
+	}
+	if err = s.addQuestionReviews(groups); err != nil {
 		return result, err
 	}
 	labels, err := s.db.Query("SELECT payload FROM task_labels")

@@ -15,11 +15,13 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
 
 def run_case(case):
+    locked = case in ("locked-review", "locked-stop")
     root = pathlib.Path(tempfile.mkdtemp(prefix="router-cooperation-" + case + "-"))
     work = root / "work"
     work.mkdir()
@@ -58,7 +60,9 @@ def run_case(case):
             def text(value):
                 return [{"type": "text", "text": value}], "end_turn"
 
-            if cls in ("auxiliary", "compaction"):
+            if locked and not cls and "Classify the next coding-agent inference" in str(body.get("system", "")):
+                content, stop = text('{"tier":"high","reason":"complex","confidence":0.95}')
+            elif cls in ("auxiliary", "compaction"):
                 content, stop = text("OK")
             elif agent and body["model"] == "fixture-low":
                 state["execution"] += 1
@@ -92,7 +96,20 @@ def run_case(case):
             else:
                 state["main"] += 1
                 n = state["main"]
-                if case in ("batch", "batch-low") and n in (1, 2):
+                if locked:
+                    if n == 1:
+                        content, stop = text("The fixture function is Add.")
+                        content.insert(0, {"type": "thinking", "thinking": "Synthetic initial observation.", "signature": "fixture-signature"})
+                    elif n == 2 and case == "locked-stop":
+                        content, stop = text("Preliminary fixture conclusion.")
+                    elif n == 2:
+                        content, stop = tool("Read", {"file_path": str(work / "calc.go")})
+                    elif n == 3 and "Router assessed this new question" in json.dumps(body["messages"]):
+                        state["review_hint"] = True
+                        content, stop = tool("Agent", {"description": "Check the timing judgment", "subagent_type": "router-reviewer", "prompt": "Router-Next: format_results\nReview whether the validation call adds a serial wait. Use the fixture evidence and report limitations.", "run_in_background": False})
+                    else:
+                        content, stop = text("Done with fixture evidence.")
+                elif case in ("batch", "batch-low") and n in (1, 2):
                     if n == 2:
                         state["probe_read"] = "first-probe-evidence" in json.dumps(body["messages"][-1])
                     filename = "first.txt" if n == 1 else "second.txt"
@@ -134,6 +151,10 @@ def run_case(case):
             for i, block in enumerate(content):
                 if block["type"] == "tool_use":
                     events.extend([{"type": "content_block_start", "index": i, "content_block": {**block, "input": {}}}, {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}}])
+                elif block["type"] == "thinking":
+                    events.extend([{"type": "content_block_start", "index": i, "content_block": {"type": "thinking", "thinking": ""}},
+                                   {"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": block["thinking"]}},
+                                   {"type": "content_block_delta", "index": i, "delta": {"type": "signature_delta", "signature": block["signature"]}}])
                 else:
                     events.extend([{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}, {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": block["text"]}}])
                 events.append({"type": "content_block_stop", "index": i})
@@ -151,6 +172,8 @@ def run_case(case):
     config["policy"]["allow_text_switch"] = True
     if case in ("batch", "batch-low"):
         config.setdefault("cooperation", {})["batch_tools"] = {"Read": "handoff"}
+    if locked:
+        config["classifier"]["enabled"] = True
     path = root / "router.json"
     path.write_text(json.dumps(config))
     path.chmod(0o600)
@@ -160,12 +183,33 @@ def run_case(case):
     args = [str(REPO / "bin/router"), "claude", "-config", str(path), "-cooperate", "--", "-p", question, "--tools", "Agent,Read,Write,Edit,Bash", "--allowedTools", "Agent,Read,Write,Edit,Bash(go test*)", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--output-format", "stream-json", "--verbose", "--debug-file", str(root / "debug.log")]
     proc = None
     try:
-        proc = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            out, err = proc.communicate(timeout=55)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGTERM)
-            out, err = proc.communicate(timeout=6)
+        if locked:
+            args.remove(question)
+            args.extend(["--input-format", "stream-json"])
+            def user_message(text):
+                return (json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode()
+            with (root / "first-turn.jsonl").open("w+b") as trace:
+                proc = subprocess.Popen(args, cwd=work, env=env, stdin=subprocess.PIPE, stdout=trace, stderr=subprocess.PIPE, start_new_session=True)
+                proc.stdin.write(user_message("Explain the fixture function."))
+                proc.stdin.flush()
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    if b'"type":"result"' in (root / "first-turn.jsonl").read_bytes():
+                        break
+                    if proc.poll() is not None:
+                        raise RuntimeError("fixture client exited before second turn: " + str(root))
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("fixture first turn timed out: " + str(root))
+                _, err = proc.communicate(user_message("Does the added validation call run in series, and how much extra time could it add?"), timeout=55)
+                out = (root / "first-turn.jsonl").read_bytes()
+        else:
+            proc = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                out, err = proc.communicate(timeout=55)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGTERM)
+                out, err = proc.communicate(timeout=6)
         (root / "output.txt").write_bytes(out + err)
         with sqlite3.connect(root / "router.db") as db:
             records = [json.loads(r[0]) for r in db.execute("SELECT payload FROM records ORDER BY started, id")]
@@ -173,6 +217,17 @@ def run_case(case):
         (root / "records.json").write_text(json.dumps(records, indent=2))
         (root / "runs.json").write_text(json.dumps(runs, indent=2))
         assert proc.returncode == 0, str(root)
+        if locked:
+            mains = [r for r in records if r["kind"] == "inference" and (r.get("cooperation") or {}).get("role") == "coordinator"]
+            assert len({r["prompt_id"] for r in mains}) == 2, str(root)
+            assert mains and all(r["actual_tier"] == "low" for r in mains), str(root)
+            with sqlite3.connect(root / "router.db") as db:
+                reviews = db.execute("SELECT tier,hinted,stop_nudge FROM question_reviews").fetchall()
+            assert reviews == [("high", int(case == "locked-review"), int(case == "locked-stop"))] and state.get("review_hint"), (str(root), reviews)
+            assert sum(r["kind"] == "classifier" and r["prompt_id"] == mains[-1]["prompt_id"] for r in records) == 1, str(root)
+            assert any(r["actual_tier"] == "high" and (r.get("cooperation") or {}).get("role") == "reviewer" and r["prompt_id"] == mains[-1]["prompt_id"] for r in records), str(root)
+            print(json.dumps({"case": case, "passed": True, "main": len(mains), "reviewer_calls": state["review"]}), flush=True)
+            return
         assert records and len({(r["session_id"], r["prompt_id"]) for r in records}) == 1, str(root)
         coordinator = [r for r in records if r["cooperation"]["role"] == "coordinator"]
         if case == "batch":
@@ -210,5 +265,5 @@ def run_case(case):
 if __name__ == "__main__":
     if not shutil.which("claude") or not (REPO / "bin/router").exists():
         raise SystemExit("Install Claude Code and build bin/router first")
-    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low"):
+    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "locked-review", "locked-stop"):
         run_case(case_name)

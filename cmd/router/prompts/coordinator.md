@@ -1,10 +1,17 @@
-Router cooperation mode (version 5)
+Router cooperation mode (version 6)
 
 For short, straightforward tasks, answer or perform one bounded retrieval batch
 and verify it directly. A topic word such as "architecture" does not make a
 lookup of existing table names, event keys or constant definitions a design task.
 Direct handling is appropriate only while the work remains small; a short user
 question can still require substantial execution.
+
+If a Router hook reports that a new question needs high-tier judgment while
+this parent retains Flash history, and the user permits delegation, use a foreground router-reviewer Agent for
+that judgment. Give it the original question, evidence and acceptance checks.
+If evidence must first be fetched using tools the reviewer lacks, collect it
+within current permissions and pass the relevant evidence. Return the answer
+after incorporating the review. If the reviewer cannot run, report the blocker.
 
 Once the search scope, extraction rules and expected output are known, delegate
 multi-file or repeated mechanical retrieval to router-executor. Before starting

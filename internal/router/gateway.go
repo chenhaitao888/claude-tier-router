@@ -71,6 +71,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.cooperationEvent(w, r)
 	case r.Method == "POST" && r.URL.Path == DelegationHookPath:
 		g.delegationHook(w, r)
+	case r.Method == "POST" && r.URL.Path == QuestionReviewHookPath:
+		g.questionReviewHook(w, r)
 	case r.Method == "POST" && r.URL.Path == "/v1/messages":
 		g.messages(w, r)
 	case r.Method == "POST" && r.URL.Path == "/v1/messages/count_tokens":
@@ -222,7 +224,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		return
 	}
 	if req.CooperationRole == "coordinator" {
-		if len(g.Config.Cooperation.batchTools()) != 0 {
+		if len(g.Config.Cooperation.batchTools()) != 0 || g.Config.lockedReviewEnabled() {
 			available := hasAgentTool(req.Fields["tools"])
 			rec.Cooperation.AgentToolAvailable = &available
 		}
@@ -260,7 +262,25 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		tier, reason, confidence := Rule(req)
 		classified := false
 		skip := classifierSkip(g.Config, req, b, tier)
-		if skip == "" {
+		var questionReview *QuestionReview
+		reused := false
+		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
+			questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, skip)
+			if questionReview.needsReviewer() {
+				// The reviewer uses its own high-tier branch. Its return must
+				// not trigger the ordinary thinking override on this parent.
+				req.KeepLowReviewHistory = true
+				skip = classifierSkip(g.Config, req, b, tier)
+			}
+			// Other fresh signals (failed tools, images, explicit complexity or a
+			// delegated next step) keep their own recommendation on later turns.
+			reused = !classified && questionReview != nil && questionReview.Reason != "pending" &&
+				skip == "protected_history_requires_same_model" && !req.CooperationDelegated && (tier == "" || tier == "low")
+			if classified || reused {
+				tier, reason, confidence = questionReview.Tier, questionReview.Reason, questionReview.Confidence
+			}
+		}
+		if skip == "" && !classified {
 			tier, reason, confidence = g.classify(httpReq.Context(), rec, req)
 			classified = true
 		}
@@ -269,6 +289,14 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		rec.Decision.ClassifierSkipReason = skip
 		if classified {
 			rec.Decision.Classifier = "low_model"
+			rec.Decision.ClassifierSkipReason = ""
+		} else if reused {
+			rec.Decision.Classifier = "question_review_cache"
+			rec.Decision.Reasons = append(rec.Decision.Reasons, "locked_question_assessment_reused")
+		}
+		if questionReview.needsReviewer() && rec.Decision.Selected == "low" && rec.Decision.Error == "" &&
+			rec.Decision.SwitchBlockedReason == "protected_history_requires_same_model" && rec.Cooperation.AgentToolAvailable != nil && *rec.Cooperation.AgentToolAvailable {
+			rec.Cooperation.LockedReviewEligible = true
 		}
 		if req.CooperationDelegated && (reason == "cooperation_format_results" || reason == "cooperation_write_approved") {
 			rec.Cooperation.Stage = "delivery"
@@ -331,7 +359,10 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	if resp.StatusCode == http.StatusOK && rec.Class == "main" && rec.Agent == "" && rec.Prompt != "" && !strings.HasPrefix(rec.Session, "unattributed-") {
 		obs.observeTool = func(call, tool string) {
 			cooperative := rec.Cooperation != nil && rec.Cooperation.AgentToolAvailable != nil
-			if !backgroundTool(tool) && !(cooperative && g.Config.Cooperation.batchMode(tool) != "") {
+			observable := backgroundTool(tool) ||
+				(cooperative && g.Config.Cooperation.batchMode(tool) != "") ||
+				(cooperative && rec.Cooperation.LockedReviewEligible && questionReviewTool(tool))
+			if !observable {
 				return
 			}
 			if err := g.Store.bindDelegationTool(rec, call, tool); err != nil {

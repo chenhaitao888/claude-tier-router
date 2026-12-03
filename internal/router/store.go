@@ -89,7 +89,10 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS jev_samples(request_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, source TEXT NOT NULL, baseline TEXT NOT NULL,
    result TEXT NOT NULL, expected TEXT NOT NULL DEFAULT '');
  CREATE INDEX IF NOT EXISTS jev_samples_run ON jev_samples(run_id);
- PRAGMA user_version=6;`)
+ CREATE TABLE IF NOT EXISTS question_reviews(session TEXT NOT NULL, prompt TEXT NOT NULL,
+   tier TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT 'pending', confidence REAL NOT NULL DEFAULT 0,
+   hinted INTEGER NOT NULL DEFAULT 0, stop_nudge INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt));
+ PRAGMA user_version=7;`)
 	if err != nil {
 		db.Close()
 		return nil, err

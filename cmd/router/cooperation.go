@@ -133,6 +133,18 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 			hooks[event] = append(hooks[event], group)
 		}
 	}
+	if !config.DisableLockedQuestionReview {
+		for event, matcher := range map[string]string{"PreToolUse": router.QuestionReviewToolMatcher, "Stop": ""} {
+			group := map[string]any{"hooks": []any{map[string]any{
+				"type": "http", "url": address + router.QuestionReviewHookPath, "timeout": 5,
+			}}}
+			if matcher != "" {
+				group["matcher"] = matcher
+			}
+			raw, _ := json.Marshal(group)
+			hooks[event] = append(hooks[event], raw)
+		}
+	}
 	settings["hooks"], _ = json.Marshal(hooks)
 	return append([]string{"--agents", string(definitions), "--append-system-prompt-file", path}, out...), nil
 }

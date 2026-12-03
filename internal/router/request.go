@@ -16,6 +16,7 @@ type Request struct {
 	RequestClass         string
 	CooperationRole      string
 	CooperationDelegated bool
+	KeepLowReviewHistory bool
 	CurrentUserText      string
 	CooperationFollowup  string
 	Raw                  []byte

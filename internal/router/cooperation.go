@@ -17,12 +17,13 @@ const ExecutorModel = "router-executor"
 const ReviewerModel = "router-reviewer"
 
 type CooperationTrace struct {
-	Role               string `json:"role"`
-	Stage              string `json:"stage"`
-	Attribution        string `json:"attribution"`
-	Followup           string `json:"followup,omitempty"`
-	DelegationObserved *bool  `json:"delegation_observed,omitempty"`
-	AgentToolAvailable *bool  `json:"agent_tool_available,omitempty"`
+	Role                 string `json:"role"`
+	Stage                string `json:"stage"`
+	Attribution          string `json:"attribution"`
+	Followup             string `json:"followup,omitempty"`
+	DelegationObserved   *bool  `json:"delegation_observed,omitempty"`
+	LockedReviewEligible bool   `json:"locked_review_eligible,omitempty"`
+	AgentToolAvailable   *bool  `json:"agent_tool_available,omitempty"`
 }
 type CooperationRun struct {
 	Session          string    `json:"session_id"`

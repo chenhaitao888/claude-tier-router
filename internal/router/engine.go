@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "continuation-batches-v1"
+const RoutingVersion = "locked-question-review-v1"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -96,6 +96,10 @@ func Rule(r Request) (string, string, float64) {
 		}
 		return "high", "cooperation_coordination", 1
 	}
+	return directRule(r)
+}
+
+func directRule(r Request) (string, string, float64) {
 	if r.ComplexContent {
 		return "high", "content_requires_high_capability", 1
 	}
@@ -282,6 +286,11 @@ func thinkingOverrideReason(c Config, r Request) string {
 		}
 	}
 	tier, reason, _ := Rule(r)
+	// An independent review alone cannot change the model of its signed parent.
+	// Explicit capability or complexity upgrades still follow the direct rule.
+	if r.KeepLowReviewHistory && reason == "cooperation_coordination" {
+		tier, reason, _ = directRule(r)
+	}
 	if tier == "high" {
 		switch reason {
 		case "complexity_rule":
