@@ -200,7 +200,7 @@ func Decide(c Config, r Request, b *branch, recommend, reason string, confidence
 	if output == 0 {
 		output = c.Policy.EstimatedOutputTokens
 	}
-	d.ContextBudget = &ContextBudget{EstimatedInput: r.Tokens, ReservedOutput: output, EstimatedTotal: r.Tokens + output, HighLimit: c.High.ContextTokens, LowLimit: c.Low.ContextTokens, EstimateMethod: "request_bytes_div_2_excluding_known_metadata"}
+	d.ContextBudget = &ContextBudget{EstimatedInput: r.Tokens, ReservedOutput: output, EstimatedTotal: r.Tokens + output, HighLimit: c.High.ContextTokens, LowLimit: c.Low.ContextTokens, EstimateMethod: "request_bytes_div_2_excluding_known_metadata_and_media"}
 	eligibleHigh := r.Tokens+output <= c.High.ContextTokens
 	eligibleLow := r.Tokens+output <= c.Low.ContextTokens && !r.ComplexContent
 	// High's compatibility with these features still needs a real-provider preflight.

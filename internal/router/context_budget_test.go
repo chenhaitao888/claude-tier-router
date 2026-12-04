@@ -1,6 +1,7 @@
 package router
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -50,6 +51,47 @@ func TestContextLimitUsesRecoverableAnthropicError(t *testing.T) {
 	g.ServeHTTP(rr, request(sample))
 	if rr.Code != 200 || calls.Load() != 1 {
 		t.Fatal("smaller request could not recover", rr.Code, calls.Load())
+	}
+}
+
+func TestContextEstimateSizesMediaByContent(t *testing.T) {
+	encode := func(raw string) string { return base64.StdEncoding.EncodeToString([]byte(raw)) }
+	screenshot := encode(strings.Repeat("\x89PNG", 115<<10)) // ~450 KiB, ~600 KB encoded
+	pages := "%PDF-1.4\n1 0 obj << /Type /Pages /Count 2 >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj <</Type/Page>> endobj\n"
+	pdf := encode(pages + strings.Repeat("x", 300<<10))
+	objectStream := encode(pages + "4 0 obj << /Type /ObjStm >> endobj\n" + strings.Repeat("x", 300<<10))
+	image := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + screenshot + `"}}`
+	document := func(data string) string {
+		return `{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"` + data + `"}}`
+	}
+	for _, tc := range []struct {
+		name, content string
+		min, max      int
+	}{
+		{"pasted image", image, imageTokenAllowance, imageTokenAllowance + 200},
+		{"image read by a tool", `{"type":"tool_result","tool_use_id":"read-1","content":[` + image + `]}`, imageTokenAllowance, imageTokenAllowance + 200},
+		{"pdf with visible pages", document(pdf), 2 * pdfPageTokenAllowance, 2*pdfPageTokenAllowance + 200},
+		{"pdf with hidden pages keeps byte estimate", document(objectStream), len(objectStream) / 2, len(objectStream)/2 + 200},
+	} {
+		raw := `{"model":"router-auto","max_tokens":100,"messages":[{"role":"user","content":[` + tc.content + `,{"type":"text","text":"what does this show?"}]}]}`
+		r, err := ParseRequest([]byte(raw))
+		if err != nil || r.Tokens < tc.min || r.Tokens > tc.max || !r.ComplexContent {
+			t.Fatal(tc.name, r.Tokens, tc.min, tc.max, err)
+		}
+	}
+
+	// A screenshot must reach a 200k-context provider instead of a local rejection.
+	var calls atomic.Int64
+	g, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, goodStream)
+	})
+	body := `{"model":"router-auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":[` + image + `,{"type":"text","text":"why is this button misaligned?"}]}]}`
+	rr := httptest.NewRecorder()
+	g.ServeHTTP(rr, request(body))
+	if rr.Code != 200 || calls.Load() != 1 {
+		t.Fatal("image request rejected locally", rr.Code, calls.Load(), rr.Body.String()[:min(200, rr.Body.Len())])
 	}
 }
 

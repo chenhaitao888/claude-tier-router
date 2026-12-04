@@ -131,7 +131,7 @@ Anthropic 兼容接口不等于计费语义完全相同。接入前必须核实�
 
 客户端 `router-auto` 的上下文容量通过 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 与两档配置的较小值对齐，自动压缩窗口仍为其 75%。自动压缩的用户开关和禁用环境变量继续由 Claude Code 处理。
 
-路由预检查将内容能力冲突、输出预算配置错误、估算上下文超限分开。每个决策保存 `context_budget`：估算输入、预留输出、合计、两档配置容量和估算方法。容量均标注 configured，输入仍是排除已识别元数据后的保守字节估算，不能作为真实 token 计数。
+路由预检查将内容能力冲突、输出预算配置错误、估算上下文超限分开。每个决策保存 `context_budget`：估算输入、预留输出、合计、两档配置容量和估算方法。容量均标注 configured，输入仍是排除已识别元数据后的保守字节估算，不能作为真实 token 计数。base64 图片按每张 1,600 token 计；PDF 能直接数出页对象时按每页 4,600 token 计，页对象压缩在对象流中时仍按字节估算；单个媒体的估值都不超过原字节估算。
 
 仅 `selected_model_context_limit` 返回 Anthropic 格式的 HTTP 400 / invalid_request_error，消息包含 prompt is too long，并明确标注 Router 本地估算。Claude Code 可识别这一错误并尝试压缩恢复。输出预算本身大于等于配置窗口时返回 output_budget_exceeds_context（400），不使用提示过长信号；内容能力冲突返回 selected_model_content_unsupported（409），也不触发不必要的压缩。历史来源错误仍使用原语义。错误响应带请求 ID，账本保存实际 HTTP 状态、诊断与未派发状态。
 

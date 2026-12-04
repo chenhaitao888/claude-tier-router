@@ -26,9 +26,10 @@ func (r *Request) buildPrefixes() {
 		normalized := cacheSafeguards(raw)
 		seed["safeguards"] = normalized
 		r.NonPromptBytes = max(0, len(raw)-len(normalized))
-		// The same metadata must not inflate the generation-input estimate.
-		r.Tokens = max(1, (len(r.Raw)-r.NonPromptBytes)/2+1)
 	}
+	// Estimate tokens conservatively; the provider's usage remains authoritative.
+	// Classifier metadata and encoded media bytes must not inflate the estimate.
+	r.Tokens = max(1, (len(r.Raw)-r.NonPromptBytes-r.media.bytes)/2+1+r.media.tokens)
 	h := sha256.New()
 	h.Write(fingerprintJSON(seed))
 	r.CacheShape = map[string]string{}
@@ -42,7 +43,9 @@ func (r *Request) buildPrefixes() {
 	add := func(section, role string, block any) {
 		data := fingerprintJSON([]any{section, role, block})
 		h.Write(data)
-		count += len(data)/2 + 1
+		media := mediaEstimate{pdfs: r.media.pdfs}
+		media.walk(block)
+		count += (len(data)-media.bytes)/2 + 1 + media.tokens
 		r.Prefixes = append(r.Prefixes, hex.EncodeToString(h.Sum(nil)))
 		r.PrefixTokens = append(r.PrefixTokens, count)
 		marked := false

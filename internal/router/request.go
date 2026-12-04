@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,77 @@ type Request struct {
 	ProtectionReasons []string
 	CacheShape        map[string]string
 	NonPromptBytes    int
+	media             mediaEstimate
+}
+
+// Base64 media is billed by content, not by encoded size. Each payload counts
+// as a fixed per-image or per-PDF-page allowance, never more than the byte
+// estimate it replaces. The provider's usage remains authoritative.
+const (
+	imageTokenAllowance   = 1600 // Anthropic's downscale ceiling for one image
+	pdfPageTokenAllowance = 4600 // ~3,000 text tokens plus one page image
+)
+
+var pdfPageObject = regexp.MustCompile(`/Type\s*/Page\b`)
+
+type mediaEstimate struct {
+	bytes, tokens int
+	pdfs          map[string]int // replayed history repeats the same payload
+}
+
+// walk follows scanContent's traversal so prefix and request estimates agree.
+func (m *mediaEstimate) walk(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		m.add(x)
+		for key, child := range x {
+			if key != "input" && key != "input_schema" && key != "metadata" {
+				m.walk(child)
+			}
+		}
+	case []any:
+		for _, child := range x {
+			m.walk(child)
+		}
+	}
+}
+
+// add counts one content block. Anything it cannot size keeps the byte estimate.
+func (m *mediaEstimate) add(block map[string]any) {
+	src, _ := block["source"].(map[string]any)
+	data, _ := src["data"].(string)
+	if src["type"] != "base64" || data == "" {
+		return
+	}
+	tokens := 0
+	switch block["type"] {
+	case "image":
+		tokens = imageTokenAllowance
+	case "document":
+		if src["media_type"] == "application/pdf" {
+			tokens = m.pdfTokens(data)
+		}
+	}
+	if tokens > 0 {
+		m.bytes += len(data)
+		m.tokens += min(tokens, len(data)/2+1)
+	}
+}
+
+func (m *mediaEstimate) pdfTokens(data string) int {
+	if tokens, ok := m.pdfs[data]; ok {
+		return tokens
+	}
+	tokens := 0
+	// Pages inside compressed object streams are invisible to a byte scan.
+	if pdf, err := base64.StdEncoding.DecodeString(data); err == nil && !bytes.Contains(pdf, []byte("/ObjStm")) {
+		tokens = len(pdfPageObject.FindAllIndex(pdf, -1)) * pdfPageTokenAllowance
+	}
+	if m.pdfs == nil {
+		m.pdfs = map[string]int{}
+	}
+	m.pdfs[data] = tokens
+	return tokens
 }
 
 func ParseRequest(raw []byte) (Request, error) {
@@ -70,8 +142,6 @@ func ParseRequest(raw []byte) (Request, error) {
 			return r, errors.New("max_tokens must be positive")
 		}
 	}
-	// Estimate tokens conservatively; the provider's usage remains authoritative.
-	r.Tokens = len(raw)/2 + 1
 	var recent []string
 	// Only the current turn after the last assistant reply can establish ownership.
 	// Earlier notifications remain in Claude's replayed conversation history.
@@ -149,6 +219,7 @@ func scanContent(v any, r *Request) {
 				}
 			case "image", "document", "search_result":
 				r.ComplexContent = true
+				r.media.add(x)
 			}
 		}
 		for key, v := range x {
