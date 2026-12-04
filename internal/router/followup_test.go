@@ -12,7 +12,12 @@ const returnedLookup = `{"model":"router-coordinator","max_tokens":100,"messages
 
 func agentReceipt(t *testing.T, g *Gateway, agent, role, call, plan string) {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"session_id": "session", "prompt_id": "task", "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": call, "tool_input": map[string]any{"subagent_type": "router-" + role, "prompt": "Router-Next: " + plan + "\nExecute the specified contract"}, "tool_response": map[string]any{"status": "completed", "agentId": agent}})
+	agentReceiptForPrompt(t, g, "task", agent, role, call, plan)
+}
+
+func agentReceiptForPrompt(t *testing.T, g *Gateway, prompt, agent, role, call, plan string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"session_id": "session", "prompt_id": prompt, "hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": call, "tool_input": map[string]any{"subagent_type": "router-" + role, "prompt": "Router-Next: " + plan + "\nExecute the specified contract"}, "tool_response": map[string]any{"status": "completed", "agentId": agent}})
 	if err != nil {
 		t.Fatal(err)
 	}

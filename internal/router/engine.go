@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "reviewer-handback-v2"
+const RoutingVersion = "reviewer-handback-v3"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -103,7 +103,7 @@ func Rule(r Request) (string, string, float64) {
 	}
 	// Pending reviewer work stays under coordination across tool rounds. This
 	// recommendation alone cannot transfer prior signatures to a new model.
-	if coordinator && (r.PendingHandback || r.ReviewerHandback != "") {
+	if coordinator && r.PendingHandback {
 		return "high", "reviewer_handback_coordination", 1
 	}
 	if coordinator && r.CooperationDelegated {
@@ -350,15 +350,13 @@ func historyOverrideReason(c Config, r Request) string {
 		}
 	}
 	tier, reason, _ := Rule(r)
-	// An independent review alone cannot change the model of its locked parent
-	// (thinking history, or text history with allow_text_switch=false). This
-	// covers the hand-back and the work it drives; VerifiedHandback is cleared
-	// once the turn delegates new work. Explicit capability or complexity
-	// upgrades still follow the direct rule.
-	if reason == "reviewer_handback_coordination" || (reason == "cooperation_coordination" && r.VerifiedHandback) {
-		if r.ExecutorReturned {
-			return "cooperation_coordination" + suffix
-		}
+	// History protection outlives the temporary high-tier recommendation.
+	// Only this round's verified return can invoke ordinary coordination.
+	matchedReturn := r.LocalWorkerReturned || r.ExecutorReturned
+	if reason == "reviewer_handback_coordination" && matchedReturn {
+		reason = "cooperation_coordination"
+	}
+	if tier == "high" && (r.ProtectHandbackHistory || r.ReviewerHandback != "") && !matchedReturn {
 		// Only independent evidence on this turn can override the lock. Text
 		// retained from before a hand-back is not a fresh complexity signal.
 		r.Text = ""

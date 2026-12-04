@@ -675,12 +675,20 @@ func TestVerifiedDeliveryStillAppliesWhileHandbackPending(t *testing.T) {
 	if tier, reason, _ := Rule(r); tier != "low" || reason != "cooperation_"+formatResults {
 		t.Fatal(tier, reason)
 	}
+	r.CooperationFollowup = "judgment"
+	r.HasHistory, r.Protected, r.ProtectHandbackHistory = true, true, true
+	r.ProtectionReasons = []string{"thinking"}
+	r.ExecutorReturned, r.LocalWorkerReturned = true, true
+	if reason := historyOverrideReason(testConfig(), r); reason != "cooperation_coordination_overrides_thinking" {
+		t.Fatal(reason)
+	}
+
 }
 
-// A frame whose Stop hook was lost belongs to an earlier attempt once the
-// reviewer has made a successful request after it. It must not block the
-// genuine hand-back of the later attempt.
-func TestLostStopDoesNotBlockLaterHandback(t *testing.T) {
+// Another inference or an idempotently redelivered Start is not proof of a
+// separate attempt. An observed Stop/Start boundary is covered by the stale
+// and resumed reviewer tests above.
+func TestLostStopWithNoProvenResumeLeavesBothHandbacksPending(t *testing.T) {
 	g, s, _ := lookupFixture(t)
 	frame := func(prompt string) {
 		r := coopRequest(CoordinatorModel, reviewerHandbackPrefix+"r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>", "")
@@ -690,7 +698,7 @@ func TestLostStopDoesNotBlockLaterHandback(t *testing.T) {
 	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
 	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
 	coopSend(t, g, coopRequest(ReviewerModel, "首次复核", "r"), 200)
-	frame("lost")                                                           // this attempt's Stop hook never arrives
+	frame("lost")                                                           // this frame has no Stop
 	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "") // ignored: the run still looks running
 	coopSend(t, g, coopRequest(ReviewerModel, "第二次复核", "r"), 200)
 	coopHook(t, g, "session", "later", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
@@ -698,53 +706,156 @@ func TestLostStopDoesNotBlockLaterHandback(t *testing.T) {
 	if root, err := s.existingTaskPrompt("session", "lost"); err != nil || root != "lost" {
 		t.Fatal("unverified hand-back merged", root, err)
 	}
-	if root, err := s.existingTaskPrompt("session", "later"); err != nil || root != "task" {
-		t.Fatal("a frame without its Stop blocked the later attempt", root, err)
+	if root, err := s.existingTaskPrompt("session", "later"); err != nil || root != "later" {
+		t.Fatal("a second inference alone consumed a conflicting hand-back", root, err)
 	}
 }
 
-// A verified hand-back keeps the signed parent on its model only while the
-// hand-back itself drives the turn. Once the coordinator delegates new work
-// there, that worker's return is ordinary coordination, as in any other turn.
+// Only the matched foreground receipt of work delegated under this child
+// prompt can return it to ordinary coordination. Start, Stop and other calls
+// in the same prompt cannot release a locked parent's history.
 func TestNewDelegationInVerifiedHandbackFollowsOrdinaryPolicy(t *testing.T) {
-	const frame = reviewerHandbackPrefix + "r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	g, s, _ := lookupFixture(t)
+	g.Config.Classifier.Enabled = false
+	coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "复核结果", "r"), 200)
+	coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
 	const signed = `{"role":"assistant","content":[{"type":"thinking","signature":"flash-signature","thinking":"fixture"},{"type":"text","text":"处理中"}]}`
-	for _, delegated := range []bool{false, true} {
+	base := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[{"role":"user","content":"整理注释"},%s,{"role":"user","content":%q}`, CoordinatorModel, signed, pendingFixtureFrame)
+	check := func(tail, want string) {
+		t.Helper()
+		rec := sendHandbackTurn(t, g, s, "child", base+tail+`]}`)
+		if rec.Actual != want {
+			t.Fatal(tail, rec.Actual, rec.Decision.Reasons)
+		}
+	}
+	const read = `,{"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"read1"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"read1","content":"ok"}]}`
+	const receipt = `,{"role":"assistant","content":[{"type":"tool_use","name":"Agent","id":"call2"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call2","content":"ok"}]}`
+	check("", "low")
+	coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStart", "")
+	check(read, "low")
+	coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStop", `{"status":"passed"}`)
+	check(receipt, "low")
+	agentReceiptForPrompt(t, g, "child", "r2", "reviewer", "call2", "judgment")
+	check(read, "low")
+	check(strings.ReplaceAll(receipt, "call2", "unknown"), "low")
+	check(receipt, "high")
+}
+
+func TestQueuedConflictingFramesCannotDecideReviewerVerdict(t *testing.T) {
+	for _, first := range []string{"a", "b"} {
 		g, s, _ := lookupFixture(t)
-		g.Config.Classifier.Enabled = false
-		g.Config.Cooperation.DisableLockedQuestionReview = true
-		coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200) // the branch starts on low
+		coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
 		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
-		coopSend(t, g, coopRequest(ReviewerModel, "复核结果", "r"), 200)
-		coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
-		send := func(last string) *Record {
-			body := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[{"role":"user","content":"整理注释"},%s,{"role":"user","content":%q}%s]}`,
-				CoordinatorModel, signed, frame, last)
-			r := request(body)
-			r.Header.Set("x-claude-code-prompt-id", "child")
-			id := coopSend(t, g, r, 200).Header().Get("X-Router-Request-Id")
-			rows, err := s.TaskRecords("session", "task", 20)
-			if err != nil {
+		w := Record{ID: "worker", Kind: "inference", Session: "session", Prompt: "task", Agent: "r", Class: "subagent", Started: time.Now(), Actual: "high", Cooperation: &CooperationTrace{Role: "reviewer"}}
+		if err := s.Save(w); err != nil {
+			t.Fatal(err)
+		}
+		second := "a"
+		if first == "a" {
+			second = "b"
+		}
+		for _, child := range []string{first, second} {
+			// Arrived before the worker request, recorded later while waiting on the coordinator branch.
+			r := Record{ID: child, Kind: "inference", Class: "main", Session: "session", Prompt: child, Started: w.Started.Add(-time.Second), ReviewerHandback: "r", Cooperation: &CooperationTrace{Role: "coordinator"}}
+			if err := s.startRequest(r, nil); err != nil {
 				t.Fatal(err)
 			}
-			for i := range rows {
-				if rows[i].ID == id {
-					return &rows[i]
+		}
+		coopHook(t, g, "session", "a", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+		coopHook(t, g, "session", "b", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+		w.HTTPStatus = 200
+		w.Complete = true
+		if err := s.Save(w); err != nil {
+			t.Fatal(err)
+		}
+		run, err := s.cooperationRun("session", "task", "r")
+		if err != nil || run == nil || run.Status != "running" || run.ChangesRequired != 0 {
+			t.Fatal(run, err)
+		}
+		for _, child := range []string{first, second} {
+			root, err := s.existingTaskPrompt("session", child)
+			if err != nil || root != child {
+				t.Fatal(child, root, err)
+			}
+		}
+	}
+}
+
+func TestUnmatchedStopExpiryDoesNotUnlockHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		signed, allowSwitch bool
+	}{{"signed", true, true}, {"locked text", false, false}, {"switchable text", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, s, _ := lookupFixture(t)
+			g.Config.Policy.AllowTextSwitch = tc.allowSwitch
+			// The same agent has two possible origins, so its Stop stays unassigned.
+			for _, p := range []string{"one", "two"} {
+				r := coopRequest(CoordinatorModel, "整理注释", "")
+				r.Header.Set("x-claude-code-prompt-id", p)
+				coopSend(t, g, r, 200)
+				coopHook(t, g, "session", p, "r", "reviewer", "SubagentStart", "")
+				r = coopRequest(ReviewerModel, "复核", "r")
+				r.Header.Set("x-claude-code-prompt-id", p)
+				coopSend(t, g, r, 200)
+			}
+			coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+			assistant := `"waiting"`
+			if tc.signed {
+				assistant = `[{"type":"thinking","signature":"flash-fixture","thinking":"fixture"}]`
+			}
+			base := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"整理注释"},{"role":"assistant","content":%s},{"role":"user","content":%q}`, CoordinatorModel, assistant, pendingFixtureFrame)
+			rec := sendHandbackTurn(t, g, s, "child", base+`]}`)
+			if rec.Decision.Recommended != "high" {
+				t.Fatal(rec.Decision)
+			}
+			old := time.Now().Add(-pendingHandbackWindow - time.Minute).UTC().Format(time.RFC3339Nano)
+			// In the locked text case the Stop arrived much earlier than the
+			// frame; its later counterpart must not restart the waiting period.
+			if tc.signed || tc.allowSwitch {
+				if _, err := s.db.Exec("UPDATE records SET started=? WHERE session='session' AND prompt='child'", old); err != nil {
+					t.Fatal(err)
 				}
 			}
-			t.Fatal("request missing from the original task")
-			return nil
-		}
-		if rec := send(""); rec.Actual != "low" {
-			t.Fatal("the hand-back alone moved the signed parent", rec.Decision.Reasons)
-		}
-		if delegated {
-			coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStart", "")
-			coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStop", `{"status":"passed"}`)
-		}
-		rec := send("," + signed + `,{"role":"user","content":"继续"}`)
-		if want := map[bool]string{false: "low", true: "high"}[delegated]; rec.Actual != want {
-			t.Fatal("new delegation in a verified hand-back", delegated, rec.Actual, rec.Decision.Reasons)
-		}
+			if _, err := s.db.Exec("UPDATE cooperation_runs SET payload=json_set(payload,'$.updated_at',?) WHERE session='session' AND prompt='child'", old); err != nil {
+				t.Fatal(err)
+			}
+			rec = sendHandbackTurn(t, g, s, "child", base+`,{"role":"assistant","content":[{"type":"tool_use","id":"read1","name":"Read"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"read1","content":"ok"}]}]}`)
+			if rec.Decision.Recommended != "low" || rec.Actual != "low" {
+				t.Fatal(rec.Decision, rec.Actual)
+			}
+			if rec.Decision.SwitchAllowed != (tc.allowSwitch && !tc.signed) {
+				t.Fatal("incorrect lock", rec.Decision)
+			}
+		})
+	}
+}
+
+func TestHandbackRoleUsesRunAndDispatchInTheSamePrompt(t *testing.T) {
+	for _, role := range []string{"reviewer", "executor", "ambiguous"} {
+		t.Run(role, func(t *testing.T) {
+			g, s, _ := lookupFixture(t)
+			g.Config.Classifier.Enabled = false
+			coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200)
+			model := ReviewerModel
+			if role != "reviewer" {
+				coopHook(t, g, "session", "old", "r", "reviewer", "SubagentStart", "")
+				if role != "ambiguous" {
+					coopHook(t, g, "session", "old", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+				}
+				model = ExecutorModel
+				coopHook(t, g, "session", "task", "r", "executor", "SubagentStart", "")
+			}
+			// The reviewer case has no Start yet. The executor cases reuse the ID under a new prompt.
+			coopSend(t, g, coopRequest(model, "处理", "r"), 200)
+			base := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"整理注释"},{"role":"assistant","content":"waiting"},{"role":"user","content":%q}`, CoordinatorModel, pendingFixtureFrame)
+			sendHandbackTurn(t, g, s, "child", base+`]}`)
+			rec := sendHandbackTurn(t, g, s, "child", base+`,{"role":"assistant","content":"处理中"},{"role":"user","content":"整理注释"}]}`)
+			if (rec.Actual == "high") != (role == "reviewer") {
+				t.Fatal(role, rec.Decision)
+			}
+		})
 	}
 }

@@ -105,6 +105,9 @@ func OpenStore(path string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS records_task ON records(session,prompt);
  CREATE INDEX IF NOT EXISTS records_reviewer_frame ON records(session,json_extract(payload,'$.reviewer_handback_agent_id'),prompt)
    WHERE kind='inference' AND json_extract(payload,'$.reviewer_handback_agent_id') IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS records_worker_dispatch ON records(session,json_extract(payload,'$.agent_id'),prompt)
+   WHERE kind='inference' AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer')
+   AND json_extract(payload,'$.actual_tier') IN ('high','low');
  CREATE INDEX IF NOT EXISTS cooperation_runs_agent ON cooperation_runs(session,agent);
  CREATE TABLE IF NOT EXISTS cooperation_batches(session TEXT NOT NULL, prompt TEXT NOT NULL, tool TEXT NOT NULL, first_digest TEXT NOT NULL,
    signal_request TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'probe', continued INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt,tool));

@@ -20,6 +20,11 @@ import (
 )
 
 type Request struct {
+	// Waiting for a hand-back can expire; switching its locked history still
+	// requires fresh evidence. A local return is scoped to this prompt and round.
+	ProtectHandbackHistory bool
+	LocalWorkerReturned    bool
+
 	Model                string
 	RequestClass         string
 	CooperationRole      string
@@ -56,7 +61,6 @@ type Request struct {
 	ContinuationCalls []string
 	ReviewerHandback  string
 	PendingHandback   bool
-	VerifiedHandback  bool
 	ProtectionReasons []string
 	CacheShape        map[string]string
 	NonPromptBytes    int
