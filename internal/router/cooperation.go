@@ -246,7 +246,7 @@ func (s *Store) cooperationRun(session, prompt, agent string) (*CooperationRun, 
 	return found, rows.Err()
 }
 func (s *Store) cooperationRuns() ([]CooperationRun, error) {
-	rows, err := s.db.Query("SELECT payload FROM cooperation_runs ORDER BY session,prompt,agent")
+	rows, err := s.read.Query("SELECT payload FROM cooperation_runs ORDER BY session,prompt,agent")
 	if err != nil {
 		return nil, err
 	}

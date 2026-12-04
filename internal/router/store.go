@@ -8,6 +8,7 @@ import (
 	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -57,7 +58,11 @@ type Feedback struct {
 	RubricVersion string         `json:"rubric_version,omitempty"`
 	Checks        []QualityCheck `json:"checks,omitempty"`
 }
-type Store struct{ db *sql.DB }
+
+// db is the single writer used by the request path. Dashboard aggregation reads
+// the whole ledger, so it uses read, a separate query-only pool: WAL readers
+// never block the writer, and a refresh cannot delay request bookkeeping.
+type Store struct{ db, read *sql.DB }
 
 func OpenStore(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -101,9 +106,25 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db}, nil
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	read, err := sql.Open("sqlite", path+sep+"_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	if err == nil {
+		read.SetMaxOpenConns(4)
+		err = read.Ping()
+	}
+	if err != nil {
+		if read != nil {
+			read.Close()
+		}
+		db.Close()
+		return nil, err
+	}
+	return &Store{db, read}, nil
 }
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 func (s *Store) Save(r Record) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -124,7 +145,7 @@ func (s *Store) Records(limit int) ([]Record, error) {
 	if limit < 1 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := s.db.Query("SELECT payload FROM records ORDER BY started DESC LIMIT ?", limit)
+	rows, err := s.read.Query("SELECT payload FROM records ORDER BY started DESC LIMIT ?", limit)
 	if err != nil {
 		return nil, err
 	}

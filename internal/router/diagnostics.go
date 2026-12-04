@@ -31,7 +31,7 @@ func (s *Store) RoutingHealth(ctx context.Context, runID string) (RoutingHealth,
 		query += " WHERE json_extract(payload, '$.run_id')=?"
 		args = append(args, runID)
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return out, err
 	}

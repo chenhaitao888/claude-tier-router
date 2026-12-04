@@ -12,6 +12,31 @@ import (
 	"unicode/utf8"
 )
 
+func TestDashboardReadsDoNotBlockLedgerWrites(t *testing.T) {
+	_, s := fixture(t, func(http.ResponseWriter, *http.Request) {})
+	started := time.Now().UTC()
+	for i := range 3 {
+		if err := s.Save(Record{ID: fmt.Sprint("old-", i), Kind: "inference", Session: "session", Prompt: "task", Started: started}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.read.Exec("DELETE FROM records"); err == nil {
+		t.Fatal("dashboard pool must be query-only")
+	}
+	// Hold every dashboard connection mid-scan, as a slow full-ledger refresh does.
+	for range 4 {
+		rows, err := s.read.Query("SELECT payload FROM task_record_roots")
+		if err != nil || !rows.Next() {
+			t.Fatal("dashboard scan did not start", err)
+		}
+		defer rows.Close()
+	}
+	begin := time.Now()
+	if err := s.Save(Record{ID: "live", Kind: "inference", Session: "session", Prompt: "task", Started: started}); err != nil || time.Since(begin) > time.Second {
+		t.Fatal("request write waited for dashboard reads", time.Since(begin), err)
+	}
+}
+
 func TestQuestionSummariesAreOptInBoundedAndStable(t *testing.T) {
 	g, s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

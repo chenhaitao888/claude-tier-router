@@ -193,7 +193,7 @@ func (s *Store) claimQuestionReviewNudge(e questionReviewEvent, stop bool) (bool
 }
 
 func (s *Store) addQuestionReviews(groups map[taskKey]*TaskSummary) error {
-	rows, err := s.db.Query("SELECT session,prompt,tier,reason,confidence,hinted,stop_nudge FROM question_reviews")
+	rows, err := s.read.Query("SELECT session,prompt,tier,reason,confidence,hinted,stop_nudge FROM question_reviews")
 	if err != nil {
 		return err
 	}

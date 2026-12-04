@@ -76,7 +76,7 @@ type FeedbackView struct {
 
 // Feedback history keeps readable names even when its task is on another page.
 func (s *Store) FeedbackViews() ([]FeedbackView, error) {
-	rows, err := s.db.Query(`WITH entries AS (
+	rows, err := s.read.Query(`WITH entries AS (
 		SELECT f.*, COALESCE(a.root,f.prompt) AS root FROM feedback f
 		LEFT JOIN task_continuations a ON a.session=f.session AND a.prompt=f.prompt
 	), ranked AS (
@@ -113,7 +113,7 @@ func (s *Store) FeedbackViews() ([]FeedbackView, error) {
 func (s *Store) RecordsPage(ctx context.Context, c Config, p Pagination, session, prompt string) (RecordPage, error) {
 	result := RecordPage{Records: []RecordView{}}
 	// Count and rows must describe the same snapshot while requests are arriving.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return result, err
 	}

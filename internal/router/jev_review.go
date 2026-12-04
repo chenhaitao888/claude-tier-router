@@ -62,7 +62,7 @@ type comparisonPage struct {
 
 func (s *Store) comparisonPage(ctx context.Context, p Pagination, run, filter string) (comparisonPage, error) {
 	out := comparisonPage{Samples: []jevSampleView{}, Counts: map[string]*comparisonCounts{"flash": {}, "rule": {}}}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}

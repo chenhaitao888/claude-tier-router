@@ -233,7 +233,7 @@ func (s *Store) Summary(configs ...Config) (Summary, error) {
 		Scopes:        map[string]*UsageScope{"all": {}, "main": {}, "background": {}, "classifier": {}},
 		RoutingHealth: newRoutingHealth(),
 	}
-	rows, err := s.db.Query("SELECT payload,root_prompt FROM task_record_roots")
+	rows, err := s.read.Query("SELECT payload,root_prompt FROM task_record_roots")
 	if err != nil {
 		return out, err
 	}

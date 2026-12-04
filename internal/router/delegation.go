@@ -254,7 +254,7 @@ func (s *Store) checkBatch(e batchEvent, digest, mode string) (string, error) {
 }
 
 func (s *Store) addDelegationChecks(groups map[taskKey]*TaskSummary, continuations taskContinuations) error {
-	rows, err := s.db.Query(`SELECT session,prompt,tool,state,continued,'high' FROM cooperation_batches
+	rows, err := s.read.Query(`SELECT session,prompt,tool,state,continued,'high' FROM cooperation_batches
 		UNION ALL SELECT session,prompt,tool,state,continued,'low' FROM cooperation_low_batches
 		UNION ALL SELECT DISTINCT r.session,r.prompt,'','executor_failed',0,'' FROM cooperation_batch_calls c
 		JOIN records r ON r.id=c.request WHERE c.outcome='executor_failed' ORDER BY 1,2,3,6`)

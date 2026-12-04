@@ -156,7 +156,7 @@ func (s *Store) Tasks(c Config, limit int) (TaskList, error) {
 func (s *Store) allTasks(c Config) (TaskList, error) {
 	result := TaskList{Tasks: []TaskSummary{}}
 	continuations := taskContinuations{}
-	rows, err := s.db.Query(`SELECT payload,root_prompt FROM task_record_roots ORDER BY started ASC,id ASC`)
+	rows, err := s.read.Query(`SELECT payload,root_prompt FROM task_record_roots ORDER BY started ASC,id ASC`)
 	if err != nil {
 		return result, err
 	}
@@ -266,7 +266,7 @@ func (s *Store) allTasks(c Config) (TaskList, error) {
 	if err = s.addQuestionReviews(groups); err != nil {
 		return result, err
 	}
-	labels, err := s.db.Query("SELECT payload FROM task_labels")
+	labels, err := s.read.Query("SELECT payload FROM task_labels")
 	if err != nil {
 		return result, err
 	}
@@ -334,7 +334,7 @@ func (s *Store) TaskRecords(session, prompt string, limit int) ([]Record, error)
 	if limit < 1 || limit > 1000 {
 		limit = 500
 	}
-	rows, err := s.db.Query(`SELECT payload FROM task_record_roots WHERE session=?1 AND root_prompt=`+resolvedPromptSQL+` ORDER BY started ASC,id ASC LIMIT ?3`, session, prompt, limit)
+	rows, err := s.read.Query(`SELECT payload FROM task_record_roots WHERE session=?1 AND root_prompt=`+resolvedPromptSQL+` ORDER BY started ASC,id ASC LIMIT ?3`, session, prompt, limit)
 	if err != nil {
 		return nil, err
 	}
