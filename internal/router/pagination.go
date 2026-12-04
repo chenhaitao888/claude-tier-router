@@ -111,6 +111,10 @@ func (s *Store) FeedbackViews() ([]FeedbackView, error) {
 }
 
 func (s *Store) RecordsPage(ctx context.Context, c Config, p Pagination, session, prompt string) (RecordPage, error) {
+	return s.recordsPage(ctx, c, p, session, prompt, false)
+}
+
+func (s *Store) recordsPage(ctx context.Context, c Config, p Pagination, session, prompt string, unassignedBackground bool) (RecordPage, error) {
 	result := RecordPage{Records: []RecordView{}}
 	// Count and rows must describe the same snapshot while requests are arriving.
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -121,7 +125,15 @@ func (s *Store) RecordsPage(ctx context.Context, c Config, p Pagination, session
 	from := " FROM task_record_roots r"
 	where, order := "", "r.started DESC, r.id DESC"
 	args := []any{}
-	if session != "" {
+	if unassignedBackground {
+		where = ` WHERE r.session=?1 AND r.prompt='' AND (
+			(r.kind='inference' AND json_extract(r.payload,'$.request_class')='auxiliary')
+			OR (r.kind='classifier' AND EXISTS(
+				SELECT 1 FROM records parent WHERE parent.id=json_extract(r.payload,'$.parent_id')
+				AND parent.session=r.session AND parent.prompt='' AND parent.kind='inference'
+				AND json_extract(parent.payload,'$.request_class')='auxiliary')))`
+		args = append(args, session)
+	} else if session != "" {
 		where, order = " WHERE r.session=?1 AND r.root_prompt="+resolvedPromptSQL, "r.started ASC, r.id ASC"
 		args = append(args, session, prompt)
 	}
@@ -180,14 +192,23 @@ func (g *Gateway) listPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var session, prompt string
+	var unassignedBackground bool
 	if r.URL.Path == "/api/task-records" {
 		session, prompt = r.URL.Query().Get("session_id"), r.URL.Query().Get("prompt_id")
 		if session == "" || prompt == "" {
 			errorJSON(w, 400, "session_id and prompt_id required")
 			return
 		}
+		switch r.URL.Query().Get("scope") {
+		case "":
+		case "session_background":
+			unassignedBackground = true
+		default:
+			errorJSON(w, 400, "unknown task request scope")
+			return
+		}
 	}
-	result, err := g.Store.RecordsPage(r.Context(), g.Config, p, session, prompt)
+	result, err := g.Store.recordsPage(r.Context(), g.Config, p, session, prompt, unassignedBackground)
 	if err != nil {
 		errorJSON(w, 500, "could not read task requests")
 		return

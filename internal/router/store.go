@@ -21,6 +21,7 @@ type Record struct {
 	Session              string                `json:"session_id"`
 	Prompt               string                `json:"prompt_id"`
 	Agent                string                `json:"agent_id"`
+	ReviewerHandback     string                `json:"reviewer_handback_agent_id,omitempty"`
 	Class                string                `json:"request_class"`
 	Started              time.Time             `json:"started_at"`
 	Mode                 string                `json:"mode"`
@@ -102,6 +103,7 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS task_labels(session TEXT NOT NULL, prompt TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session,prompt));
  CREATE TABLE IF NOT EXISTS cooperation_runs(session TEXT NOT NULL, prompt TEXT NOT NULL, agent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session,prompt,agent));
  CREATE INDEX IF NOT EXISTS records_task ON records(session,prompt);
+ CREATE INDEX IF NOT EXISTS cooperation_runs_agent ON cooperation_runs(session,agent);
  CREATE TABLE IF NOT EXISTS cooperation_batches(session TEXT NOT NULL, prompt TEXT NOT NULL, tool TEXT NOT NULL, first_digest TEXT NOT NULL,
    signal_request TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'probe', continued INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt,tool));
  CREATE TABLE IF NOT EXISTS cooperation_low_batches(session TEXT NOT NULL, prompt TEXT NOT NULL, tool TEXT NOT NULL, first_digest TEXT NOT NULL,
@@ -111,6 +113,9 @@ func OpenStore(path string) (*Store, error) {
  CREATE INDEX IF NOT EXISTS batch_executor_failures ON cooperation_batch_calls(request) WHERE outcome='executor_failed';
  CREATE TABLE IF NOT EXISTS task_continuations(session TEXT NOT NULL, prompt TEXT NOT NULL, root TEXT NOT NULL, PRIMARY KEY(session,prompt));
  CREATE INDEX IF NOT EXISTS task_continuations_root ON task_continuations(session,root);
+ CREATE TABLE IF NOT EXISTS reviewer_handbacks(session TEXT NOT NULL, prompt TEXT NOT NULL, agent TEXT NOT NULL,
+   owner_prompt TEXT NOT NULL, PRIMARY KEY(session,prompt));
+ CREATE INDEX IF NOT EXISTS reviewer_handbacks_pending ON reviewer_handbacks(session,agent) WHERE owner_prompt='';
  CREATE VIEW IF NOT EXISTS task_record_roots AS SELECT r.*,COALESCE(a.root,r.prompt) AS root_prompt
    FROM records r LEFT JOIN task_continuations a ON a.session=r.session AND a.prompt=r.prompt;
  CREATE TABLE IF NOT EXISTS jev_samples(request_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, source TEXT NOT NULL, baseline TEXT NOT NULL,
@@ -119,7 +124,7 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS question_reviews(session TEXT NOT NULL, prompt TEXT NOT NULL,
    tier TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT 'pending', confidence REAL NOT NULL DEFAULT 0,
    hinted INTEGER NOT NULL DEFAULT 0, stop_nudge INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt));
- PRAGMA user_version=7;`)
+ PRAGMA user_version=8;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -149,6 +154,9 @@ func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close())
 func (s *Store) Save(r Record) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if r.Kind == "inference" && r.Agent != "" && r.Cooperation != nil && r.Cooperation.Role == "reviewer" && r.Actual == "high" && r.HTTPStatus == 200 {
+		return s.saveReviewerResult(ctx, r)
+	}
 	return saveRecord(ctx, s.db, r)
 }
 

@@ -157,7 +157,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "cooperation-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "request-attribution-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -253,20 +253,17 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		return
 	}
 	if req.CooperationRole == "coordinator" {
+		rec.ReviewerHandback = req.ReviewerHandback
 		if len(g.Config.Cooperation.batchTools()) != 0 || g.Config.lockedReviewEnabled() {
 			available := hasAgentTool(req.Fields["tools"])
 			rec.Cooperation.AgentToolAvailable = &available
-		}
-		if err = g.Store.coordinatorFollowup(&req, &rec); err != nil {
-			errorJSON(w, 503, "cooperation ledger unavailable")
-			return
 		}
 	}
 	if err = g.Store.startRequest(rec, req.ContinuationCalls); err != nil {
 		errorJSON(w, 503, "request ledger unavailable")
 		return
 	}
-	if g.Config.StoreTaskSummaries && rec.Class == "main" && rec.Agent == "" && rec.Prompt != "" && req.CurrentUserText != "" {
+	if g.Config.StoreTaskSummaries && rec.Class == "main" && rec.Agent == "" && rec.Prompt != "" && req.CurrentUserText != "" && rec.ReviewerHandback == "" {
 		if err := g.Store.SaveTaskLabel(TaskLabel{Session: rec.Session, Prompt: rec.Prompt, Title: req.CurrentUserText, Source: "request"}, false); err != nil {
 			g.logError("failed to save task summary")
 		}
@@ -285,6 +282,14 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			g.logError("failed to persist inference result")
 		}
 	}()
+	// The first handback may have acquired its owner in startRequest.
+	if req.CooperationRole == "coordinator" {
+		if err = g.Store.coordinatorFollowup(&req, &rec); err != nil {
+			rec.HTTPStatus, rec.Error, rec.CostStatus = 503, "cooperation_ledger_unavailable", "not_dispatched"
+			errorJSON(w, 503, "cooperation ledger unavailable")
+			return
+		}
+	}
 	if rec.Cooperation != nil && rec.Cooperation.Role != "coordinator" {
 		rec.Decision = g.cooperationDecision(req, rec, b)
 	} else {

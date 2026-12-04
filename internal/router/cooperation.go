@@ -34,6 +34,7 @@ type CooperationRun struct {
 	Started          time.Time `json:"started_at"`
 	Updated          time.Time `json:"updated_at"`
 	Attempts         int       `json:"attempts"`
+	StopWithoutStart bool      `json:"stop_without_start,omitempty"`
 	DeliveryReady    bool      `json:"delivery_ready,omitempty"`
 	WholeTaskChecked bool      `json:"whole_task_checked,omitempty"`
 	ToolUseID        string    `json:"tool_use_id,omitempty"`
@@ -172,6 +173,12 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 		return err
 	}
 	defer tx.Rollback()
+	reviewerStop := event == "SubagentStop" && next.Role == "reviewer"
+	// Multiple gateway processes may share a ledger. Acquire the writer
+	// before inspecting the lifecycle or consuming a duplicate event.
+	if _, err = tx.Exec("UPDATE cooperation_runs SET payload=payload WHERE session=? AND prompt=? AND agent=?", next.Session, next.Prompt, next.Agent); err != nil {
+		return err
+	}
 	var raw string
 	err = tx.QueryRow("SELECT payload FROM cooperation_runs WHERE session=? AND prompt=? AND agent=?", next.Session, next.Prompt, next.Agent).Scan(&raw)
 	now := time.Now().UTC()
@@ -188,6 +195,7 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 				return nil
 			}
 			run.Attempts++
+			run.StopWithoutStart = false
 			run.ToolUseID, run.OnSuccess = "", ""
 		} else if run.Status != "running" {
 			return nil
@@ -196,6 +204,16 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 		run.DeliveryReady, run.WholeTaskChecked = next.DeliveryReady, next.WholeTaskChecked
 	} else if err != sql.ErrNoRows {
 		return err
+	} else if reviewerStop {
+		// A Stop already consumed by a verified handback is idempotent.
+		// A subsequently started run under this prompt has its own row above.
+		var linked bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviewer_handbacks WHERE session=? AND prompt=? AND agent=? AND owner_prompt<>'')`,
+			next.Session, next.Prompt, next.Agent).Scan(&linked)
+		if err != nil || linked {
+			return err
+		}
+		run.StopWithoutStart = true
 	}
 	if event == "SubagentStop" {
 		if run.Status == "needs_design" {
@@ -212,6 +230,11 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 	_, err = tx.Exec("INSERT INTO cooperation_runs VALUES(?,?,?,?) ON CONFLICT(session,prompt,agent) DO UPDATE SET payload=excluded.payload", run.Session, run.Prompt, run.Agent, string(data))
 	if err != nil {
 		return err
+	}
+	if reviewerStop && run.StopWithoutStart {
+		if err = reconcileReviewerHandback(tx, next.Session, next.Agent); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

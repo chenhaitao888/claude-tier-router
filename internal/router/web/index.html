@@ -55,6 +55,7 @@ main>.section{margin-top:0}
  .sidebar.menu-open #dashboard-nav{display:grid}
  main{padding-top:16px}
 }
+#task-session-background{width:auto;accent-color:var(--mint)}
 </style>
 <div class="dashboard-shell">
 <aside class="sidebar">
@@ -131,6 +132,8 @@ main>.section{margin-top:0}
       <div class="scroll"><table><thead><tr><th>子代理 / 角色</th><th>模型自报结果</th><th>上报时间</th><th>交回设计 / 要求修改</th></tr></thead><tbody id="cooperation-agents"></tbody></table></div>
     </div>
     <div data-panel="requests" hidden>
+      <div class="quality-controls"><label><input type="checkbox" id="task-session-background"> 查看同会话未归属后台</label></div>
+      <p class="sub" id="task-session-background-note" hidden>以下是本会话缺少问题 ID 的后台辅助请求及其分类调用。问题费用仍按已确认的归属统计。</p>
       <div class="scroll" id="task-records" data-table="record-table"></div>
       <div id="task-records-status" role="status"></div><button id="task-records-retry" type="button" hidden>重新加载</button>
       <div class="pager" aria-label="请求明细分页"><label>每页 <select id="taskrecords-page-size"><option value="10">10</option><option value="20" selected>20</option><option value="50">50</option></select> 条</label><span id="taskrecords-page-info"></span><button type="button" id="taskrecords-prev">上一页</button><button type="button" id="taskrecords-next">下一页</button></div>
@@ -301,7 +304,7 @@ function openTaskDialog(task,action,button){
  dialog.showModal();
  $('task-dialog-body').scrollTop=0;
  if(action==='rename')$('manual-title').focus({preventScroll:true});
- if(action==='requests'){paging.taskrecords.page=1;loadTaskRecords()}
+ if(action==='requests'){$('task-session-background').checked=false;paging.taskrecords.page=1;loadTaskRecords()}
 }
 $('task-dialog-close').onclick=()=>$('task-dialog').close();
 $('task-dialog').onclose=()=>{
@@ -412,17 +415,21 @@ async function loadTaskRecords(){
  const view=taskView,version=++taskRecordsLoad;
  if(view?.action!=='requests')return;
  const query=pageQuery('taskrecords');query.set('session_id',view.task.session_id);query.set('prompt_id',view.task.prompt_id);
+ const background=$('task-session-background').checked;
+ if(background)query.set('scope','session_background');
+ $('task-session-background-note').hidden=!background;
  const status=$('task-records-status'),pager=$('taskrecords-page-info').closest('.pager');
  $('task-records').querySelector('tbody').replaceChildren();status.textContent='正在加载请求…';pager.hidden=true;$('task-records-retry').hidden=true;
  try{
   const data=await api('/api/task-records?'+query);
   if(taskView!==view||version!==taskRecordsLoad)return;
-  applyPage('taskrecords',data);renderRecords(data.records,$('task-records'));status.textContent=data.total?'':'这个问题暂无请求。';pager.hidden=false;
+  applyPage('taskrecords',data);renderRecords(data.records,$('task-records'));status.textContent=data.total?'':background?'此会话暂无未归属的后台请求。':'这个问题暂无请求。';pager.hidden=false;
  }catch(e){
   if(taskView!==view||version!==taskRecordsLoad)return;
   status.textContent=e.message;$('task-records-retry').hidden=false;
  }
 }
+$('task-session-background').onchange=()=>{paging.taskrecords.page=1;loadTaskRecords()};
 $('task-records-retry').onclick=loadTaskRecords;
 for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev:loadJev,taskrecords:loadTaskRecords})){
  const change=async()=>{try{await load()}catch(e){$('message').textContent=e.message}};

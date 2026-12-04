@@ -54,6 +54,7 @@ type Request struct {
 	TaskExtraction    string
 	ReminderBlocks    int
 	ContinuationCalls []string
+	ReviewerHandback  string
 	ProtectionReasons []string
 	CacheShape        map[string]string
 	NonPromptBytes    int
@@ -200,7 +201,7 @@ func parseRequest(raw []byte, imageResolution string) (Request, error) {
 		if err := json.Unmarshal(m.Content, &content); err != nil {
 			return r, err
 		}
-		texts, removed := taskText(plainText(content))
+		texts, removed := taskText(plainText(content, m.Role))
 		r.ReminderBlocks += removed
 		if m.Role == "user" && texts != "" {
 			r.Text = texts
@@ -217,8 +218,12 @@ func parseRequest(raw []byte, imageResolution string) (Request, error) {
 			recent = append(recent, m.Role+": "+texts)
 		}
 	}
-	if notificationOnly && notice.hasNotification {
-		r.ContinuationCalls = notice.calls
+	if notificationOnly {
+		if notice.hasNotification && notice.reviewer == "" {
+			r.ContinuationCalls = notice.calls
+		} else if len(notice.calls) == 0 {
+			r.ReviewerHandback = notice.reviewer
+		}
 	}
 	// Inspect all fields for cache hints and unsupported server state.
 	var all any
@@ -313,16 +318,23 @@ func tailChars(s string, max int) string {
 	r := []rune(s)
 	return string(r[len(r)-max:])
 }
-func plainText(v any) string {
+func plainText(v any, role string) string {
+	userText := func(text string) string {
+		if role == "user" {
+			_, remaining := splitReviewerHandback(text)
+			return remaining
+		}
+		return text
+	}
 	switch x := v.(type) {
 	case string:
-		return x
+		return userText(x)
 	case []any:
 		var out []string
 		for _, v := range x {
 			if b, ok := v.(map[string]any); ok && b["type"] == "text" {
 				if s, ok := b["text"].(string); ok {
-					out = append(out, s)
+					out = append(out, userText(s))
 				}
 			}
 		}

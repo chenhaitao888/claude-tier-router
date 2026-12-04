@@ -100,12 +100,17 @@ func reportReadiness(status, message string) (ready, wholeTask bool) {
 func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	// One snapshot includes hooks AND workers seen only in the request ledger.
 	// A missing Stop hook or an unfinished sibling cannot enable cheap delivery.
-	rows, err := s.db.Query(`WITH workers(agent) AS (
-        SELECT agent FROM cooperation_runs WHERE session=?1 AND prompt=?2
-        UNION SELECT json_extract(payload,'$.agent_id') FROM records
-         WHERE session=?1 AND prompt=?2 AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer'))
+	rows, err := s.db.Query(`WITH RECURSIVE scope(prompt) AS (
+        SELECT ?2 UNION SELECT h.owner_prompt FROM reviewer_handbacks h JOIN scope ON h.prompt=scope.prompt
+        WHERE h.session=?1 AND h.owner_prompt<>''
+    ), workers(prompt,agent) AS (
+        SELECT prompt,agent FROM cooperation_runs cr WHERE session=?1 AND prompt IN scope
+          AND NOT (COALESCE(json_extract(cr.payload,'$.stop_without_start'),0)=1 AND EXISTS(
+              SELECT 1 FROM reviewer_handbacks h WHERE h.session=cr.session AND h.prompt=cr.prompt AND h.agent=cr.agent AND h.owner_prompt=''))
+        UNION SELECT prompt,json_extract(payload,'$.agent_id') FROM records
+         WHERE session=?1 AND prompt IN scope AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer'))
         SELECT r.payload FROM workers LEFT JOIN cooperation_runs r
-          ON r.session=?1 AND r.prompt=?2 AND r.agent=workers.agent ORDER BY workers.agent`, rec.Session, rec.Prompt)
+          ON r.session=?1 AND r.prompt=workers.prompt AND r.agent=workers.agent ORDER BY workers.prompt,workers.agent`, rec.Session, rec.Prompt)
 	if err != nil {
 		return err
 	}

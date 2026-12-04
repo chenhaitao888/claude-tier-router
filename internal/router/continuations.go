@@ -21,6 +21,7 @@ var notificationCallID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 type continuationNotice struct {
 	calls           []string
 	hasNotification bool
+	reviewer        string
 }
 
 // A tool result can accompany a system notification. Require its exact origin
@@ -57,6 +58,15 @@ func (n *continuationNotice) addText(role, text string) bool {
 	var ids []string
 	var ok bool
 	text = strings.TrimSpace(text)
+	if role == "user" {
+		if id, extra := splitReviewerHandback(text); id != "" {
+			if extra != "" || n.reviewer != "" {
+				return false
+			}
+			n.reviewer = id
+			return true
+		}
+	}
 	if payload, marked := strings.CutPrefix(text, backgroundNotificationMarker); role == "system" && marked {
 		ids, ok = notificationIDs(payload)
 	} else if role == "system" && !strings.HasPrefix(text, "<system-reminder") {
@@ -156,7 +166,8 @@ func (c taskContinuations) root(key taskKey) taskKey {
 // Insert the first record and its attribution atomically. The record insert
 // obtains SQLite's writer lock before checking prior prompts and tool IDs.
 func (s *Store) startRequest(r Record, calls []string) error {
-	if len(calls) == 0 || len(calls) > maxNotificationCalls || r.Class != "main" || r.Agent != "" || r.Prompt == "" || strings.HasPrefix(r.Session, "unattributed-") {
+	if (len(calls) == 0 && r.ReviewerHandback == "") || len(calls) > maxNotificationCalls ||
+		r.Class != "main" || r.Agent != "" || r.Prompt == "" || strings.HasPrefix(r.Session, "unattributed-") {
 		return s.Save(r)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -169,7 +180,12 @@ func (s *Store) startRequest(r Record, calls []string) error {
 	if err := saveRecord(ctx, tx, r); err != nil {
 		return err
 	}
-	if err := bindTaskContinuation(tx, r, calls); err != nil {
+	if r.ReviewerHandback != "" {
+		err = registerReviewerHandback(tx, r)
+	} else {
+		err = bindTaskContinuation(tx, r, calls)
+	}
+	if err != nil {
 		return err
 	}
 	return tx.Commit()

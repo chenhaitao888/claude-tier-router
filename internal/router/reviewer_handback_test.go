@@ -1,0 +1,364 @@
+package router
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReviewerHandbackContinuesOriginalTask(t *testing.T) {
+	const agent = "reviewer-1"
+	const report = reviewerHandbackPrefix + agent + "\">\n[Subagent hand-back] Report follows:\n  synthetic private evidence\n</agent-message>\n\n" + reviewerHandbackTrailer
+	for _, tc := range []struct {
+		name        string
+		frame       string
+		stopFirst   bool
+		stopSession string
+		linked      bool
+	}{
+		{"stop-first", report, true, "session", true},
+		{"request-first", report, false, "session", true},
+		{"human-input", report + "\n新问题", true, "session", false},
+		{"foreign-stop", report, false, "other-session", false},
+		{"report-only", report, false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, s, _ := lookupFixture(t)
+			g.Config.Classifier.Enabled = false
+			g.Config.StoreTaskSummaries = true
+			coopSend(t, g, coopRequest(CoordinatorModel, "核对原问题", ""), 200)
+			coopHook(t, g, "session", "task", agent, "reviewer", "SubagentStart", "")
+			coopSend(t, g, coopRequest(ReviewerModel, "复核结果", agent), 200)
+			stop := func() {
+				if tc.stopSession != "" {
+					coopHook(t, g, tc.stopSession, "handback", agent, "reviewer", "SubagentStop",
+						`{"status":"changes_required","findings":["private evidence"]}`)
+				}
+			}
+			if tc.stopFirst {
+				stop()
+			}
+			body := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[
+				{"role":"user","content":"核对原问题"},{"role":"assistant","content":"等待复核"},
+				{"role":"user","content":[{"type":"text","text":%q},
+				{"type":"text","text":"<system-reminder>Tool metadata</system-reminder>"}]}]}`, CoordinatorModel, tc.frame)
+			req := request(body)
+			req.Header.Set("x-claude-code-prompt-id", "handback")
+			coopSend(t, g, req, 200)
+			if !tc.stopFirst {
+				stop()
+			}
+			stop() // late duplicate delivery must not add an extra reviewer
+
+			var rows RecordPage
+			getPage(t, g, "/api/task-records?session_id=session&prompt_id=task", &rows)
+			var tasks TaskPage
+			getPage(t, g, "/api/tasks", &tasks)
+			if !tc.linked {
+				if rows.Total != 2 || tasks.Pagination.Total != 2 {
+					t.Fatal("unverified request was merged", rows.Total, tasks.Pagination.Total)
+				}
+				return
+			}
+			if rows.Total != 3 || tasks.Pagination.Total != 1 || tasks.Tasks[0].ContinuationCount != 1 {
+				t.Fatal("the answer must appear under the original question", rows.Total, tasks)
+			}
+			task := tasks.Tasks[0]
+			runs := task.CooperationRuns
+			if task.Label == nil || task.Label.Title != "核对原问题" || len(runs) != 1 ||
+				runs[0].Status != "changes_required" || runs[0].ChangesRequired != 1 || runs[0].ToolUseID != "" {
+				t.Fatal("reviewer stop lost its original owner or granted delivery", task)
+			}
+			var alias RecordPage
+			getPage(t, g, "/api/task-records?session_id=session&prompt_id=handback", &alias)
+			if alias.Total != rows.Total || alias.Records[2].Prompt != "handback" || alias.Records[2].RootPrompt != "task" {
+				t.Fatal("lost the original request ID or its verified root", alias)
+			}
+			next := coopRequest(CoordinatorModel, "继续统筹", "")
+			next.Header.Set("x-claude-code-prompt-id", "handback")
+			coopSend(t, g, next, 200)
+			getPage(t, g, "/api/task-records?session_id=session&prompt_id=task", &rows)
+			last := rows.Records[len(rows.Records)-1]
+			if rows.Total != 4 || last.Cooperation.Followup != "changes_required" || last.Actual != "high" {
+				t.Fatal("later requests must see the original review outcome", last)
+			}
+			r, err := s.cooperationRun("session", "", agent)
+			if err != nil || r == nil || r.Prompt != "task" {
+				t.Fatal("the reviewer should have a single persisted owner", r, err)
+			}
+		})
+	}
+}
+
+func TestTaskUnassignedBackgroundScope(t *testing.T) {
+	g, s, calls := lookupFixture(t)
+	when := time.Now().UTC()
+	add := func(id, session, prompt, kind, class, parent string) {
+		t.Helper()
+		if err := s.Save(Record{ID: id, ParentID: parent, Session: session, Prompt: prompt, Kind: kind, Class: class, Started: when}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("question", "session", "task", "inference", "main", "")
+	add("linked", "session", "task", "inference", "auxiliary", "")
+	add("background", "session", "", "inference", "auxiliary", "")
+	add("background-classifier", "session", "", "classifier", "router_classifier", "background")
+	add("other-session", "other", "", "inference", "auxiliary", "")
+	add("other-parent", "session", "", "classifier", "router_classifier", "other-session")
+	add("unassigned-main", "session", "", "inference", "main", "")
+	add("main-classifier", "session", "", "classifier", "router_classifier", "unassigned-main")
+	add("orphan-classifier", "session", "", "classifier", "router_classifier", "")
+
+	const path = "/api/task-records?session_id=session&prompt_id=task"
+	var scoped RecordPage
+	getPage(t, g, path+"&scope=session_background", &scoped)
+	if scoped.Total != 2 || scoped.Records[0].ID != "background-classifier" || scoped.Records[1].ID != "background" {
+		t.Fatal(scoped)
+	}
+	getPage(t, g, path, &scoped)
+	if scoped.Total != 2 || scoped.Records[0].ID != "linked" || scoped.Records[1].ID != "question" {
+		t.Fatal(scoped)
+	}
+	var tasks TaskPage
+	getPage(t, g, "/api/tasks", &tasks)
+	if tasks.Pagination.Total != 1 || tasks.Tasks[0].Requests != 2 || calls.Load() != 0 {
+		t.Fatal("reading session background must not affect task accounting", tasks)
+	}
+	req, err := http.NewRequest("GET", "http://localhost"+path+"&scope=all", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coopSend(t, g, req, 400)
+}
+
+func TestReviewerHandbackFrame(t *testing.T) {
+	report := reviewerHandbackPrefix + "fixture\">\n[Subagent hand-back] Report follows:\n  evidence\n</agent-message>"
+	for _, tc := range []struct {
+		content any
+		want    string
+	}{
+		{report, "fixture"},
+		{report + "\nraw text", ""},
+		{[]map[string]any{{"type": "text", "text": report}, {"type": "text", "text": "a new question"}}, ""},
+		{[]map[string]any{{"type": "text", "text": report}, {"type": "image"}}, ""},
+	} {
+		body, err := json.Marshal(map[string]any{"model": CoordinatorModel, "messages": []map[string]any{{"role": "user", "content": tc.content}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := ParseRequest(body)
+		if err != nil || r.ReviewerHandback != tc.want {
+			t.Fatal("wrong handback candidate", r.ReviewerHandback, tc.want, err)
+		}
+	}
+}
+
+func TestHandbackEvidenceOrderAndDescendants(t *testing.T) {
+	for _, order := range []string{"msf", "smf", "fms", "fsm", "mfs", "sfm"} {
+		t.Run(order, func(t *testing.T) {
+			_, s, _ := lookupFixture(t)
+			const session, agent = "session", "reviewer-1"
+			orig := Record{ID: "origin", Session: session, Prompt: "original", Class: "main", Kind: "inference", Started: time.Now()}
+			save := func(r Record) {
+				t.Helper()
+				if err := s.Save(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hook := func(prompt, event, status string) {
+				t.Helper()
+				if err := s.saveCooperationEvent(CooperationRun{Session: session, Prompt: prompt, Agent: agent, Role: "reviewer", Status: status}, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save(orig)
+			hook("original", "SubagentStart", "running")
+			worker := Record{ID: "worker", Kind: "inference", Class: "subagent", Agent: agent, Session: session, Prompt: "original", Actual: "high", Started: time.Now(), Cooperation: &CooperationTrace{Role: "reviewer"}}
+			save(worker)
+			child := Record{ID: "handback-main", Kind: "inference", Class: "main", Session: session, Prompt: "handback", ReviewerHandback: agent, Started: time.Now(), Cooperation: &CooperationTrace{Role: "coordinator"}}
+			for _, event := range order {
+				switch event {
+				case 'm':
+					if err := s.startRequest(child, nil); err != nil {
+						t.Fatal(err)
+					}
+					// A later tool wake-up can already point at the provisional question.
+					if err := s.bindDelegationTool(child, "job", "Bash"); err != nil {
+						t.Fatal(err)
+					}
+					next := Record{ID: "wake", Kind: "inference", Class: "main", Session: session, Prompt: "wake"}
+					if err := s.startRequest(next, []string{"job"}); err != nil {
+						t.Fatal(err)
+					}
+				case 's':
+					hook("handback", "SubagentStop", "changes_required")
+				case 'f':
+					worker.HTTPStatus = 200
+					worker.Complete = true
+					save(worker)
+				}
+			}
+			hook("handback", "SubagentStop", "changes_required")
+			for _, prompt := range []string{"handback", "wake", "original"} {
+				root, err := s.existingTaskPrompt(session, prompt)
+				if err != nil || root != "original" {
+					t.Errorf("%s resolved to %q: %v", prompt, root, err)
+				}
+			}
+			runs, err := s.cooperationRuns()
+			if err != nil || len(runs) != 1 || runs[0].ChangesRequired != 1 || runs[0].Status != "changes_required" {
+				t.Fatalf("runs=%+v err=%v", runs, err)
+			}
+		})
+	}
+}
+
+func TestHandbackWithIndependentStartMustStaySeparate(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+	coopHook(t, g, "session", "task", "worker", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "复核结果", "worker"), 200)
+	coopHook(t, g, "session", "child", "worker", "reviewer", "SubagentStart", "")
+	coopHook(t, g, "session", "child", "worker", "reviewer", "SubagentStop", `{"status":"passed"}`)
+	frame := reviewerHandbackPrefix + "worker\">\n[Subagent hand-back] Report follows:\n  sample\n</agent-message>"
+	r := coopRequest(CoordinatorModel, frame, "")
+	r.Header.Set("x-claude-code-prompt-id", "child")
+	coopSend(t, g, r, 200)
+	root, err := s.existingTaskPrompt("session", "child")
+	if err != nil || root != "child" {
+		t.Fatal("independently started reviewer got merged", root, err)
+	}
+}
+
+func TestFirstHandbackDecisionReadsVerifiedOwnerAndSibling(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+	coopHook(t, g, "session", "task", "review", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "复核结果", "review"), 200)
+	coopHook(t, g, "session", "task", "sibling", "executor", "SubagentStart", "")
+	coopHook(t, g, "session", "child", "review", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+	frame := reviewerHandbackPrefix + "review\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	r := coopRequest(CoordinatorModel, frame, "")
+	r.Header.Set("x-claude-code-prompt-id", "child")
+	w := coopSend(t, g, r, 200)
+	rows, err := s.TaskRecords("session", "task", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID == w.Header().Get("X-Router-Request-Id") {
+			if row.Cooperation.Followup != "running" {
+				t.Fatal("first dispatch missed original sibling", row.Cooperation)
+			}
+			return
+		}
+	}
+	t.Fatal("handback missing from original task")
+}
+
+func TestHandbackDoesNotUseReportAsUserTask(t *testing.T) {
+	const frame = reviewerHandbackPrefix + "a\">\n[Subagent hand-back] Result:\n  private report text\n</agent-message>\n\n" + reviewerHandbackTrailer
+	for _, tc := range []struct {
+		content         any
+		candidate, text string
+	}{
+		{frame, "a", ""},
+		{strings.ReplaceAll(frame, "\n", "\r\n"), "a", ""},
+		{frame + "\n请整理成表格", "", "请整理成表格"},
+		{[]map[string]string{{"type": "text", "text": frame}, {"type": "text", "text": "请检查结论"}}, "", "请检查结论"},
+	} {
+		raw, err := json.Marshal(map[string]any{"model": CoordinatorModel, "messages": []map[string]any{{"role": "user", "content": tc.content}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := ParseRequest(raw)
+		if err != nil || r.ReviewerHandback != tc.candidate || r.CurrentUserText != tc.text || strings.Contains(r.RecentText, "private report text") {
+			t.Fatal(r.ReviewerHandback, r.CurrentUserText, err)
+		}
+	}
+}
+
+func TestAmbiguousReviewerOriginsDoNotMerge(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	for _, prompt := range []string{"one", "two"} {
+		main := coopRequest(CoordinatorModel, "原问题", "")
+		main.Header.Set("x-claude-code-prompt-id", prompt)
+		coopSend(t, g, main, 200)
+		coopHook(t, g, "session", prompt, "shared", "reviewer", "SubagentStart", "")
+		r := coopRequest(ReviewerModel, "复核结果", "shared")
+		r.Header.Set("x-claude-code-prompt-id", prompt)
+		coopSend(t, g, r, 200)
+	}
+	coopHook(t, g, "session", "child", "shared", "reviewer", "SubagentStop", `{"status":"passed"}`)
+	frame := reviewerHandbackPrefix + "shared\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	main := coopRequest(CoordinatorModel, frame, "")
+	main.Header.Set("x-claude-code-prompt-id", "child")
+	coopSend(t, g, main, 200)
+	root, err := s.existingTaskPrompt("session", "child")
+	if err != nil || root != "child" {
+		t.Fatal(root, err)
+	}
+}
+
+func TestReviewerAttributionUpgradePreservesExistingTasks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prompt := range []string{"original", "old-wakeup"} {
+		if err := s.Save(Record{ID: prompt, Session: "s", Prompt: prompt, Kind: "inference", Class: "main", Started: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.db.Exec("DROP TABLE reviewer_handbacks; PRAGMA user_version=7"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var version, count int
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
+		t.Fatal(version, err)
+	}
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM reviewer_handbacks").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	for _, prompt := range []string{"original", "old-wakeup"} {
+		root, err := s.existingTaskPrompt("s", prompt)
+		if root != prompt || err != nil {
+			t.Fatal(root, err)
+		}
+	}
+}
+
+func TestHandbackResumedReviewerNeedsCurrentAttemptEvidence(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		g, s, _ := lookupFixture(t)
+		coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+		coopSend(t, g, coopRequest(ReviewerModel, "首次复核", "r"), 200)
+		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+		if fresh {
+			coopSend(t, g, coopRequest(ReviewerModel, "第二次复核", "r"), 200)
+		}
+		coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+		r := coopRequest(CoordinatorModel, reviewerHandbackPrefix+"r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>", "")
+		r.Header.Set("x-claude-code-prompt-id", "child")
+		coopSend(t, g, r, 200)
+		root, err := s.existingTaskPrompt("session", "child")
+		if err != nil || (root == "task") != fresh {
+			t.Fatal(fresh, root, err)
+		}
+	}
+}
