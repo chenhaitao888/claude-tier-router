@@ -232,7 +232,7 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 		return err
 	}
 	if reviewerStop && run.StopWithoutStart {
-		if err = reconcileReviewerHandback(tx, next.Session, next.Agent); err != nil {
+		if err = reconcileHandbackSafely(tx, next.Session, next.Agent); err != nil {
 			return err
 		}
 	}

@@ -101,6 +101,12 @@ func Rule(r Request) (string, string, float64) {
 		}
 		return "high", "cooperation_coordination", 1
 	}
+	// A worker's hand-back is coordination even before its owner is verified
+	// (it can arrive before the Stop hook). Its report is not routing text, so
+	// the earlier question's wording must not decide this turn.
+	if r.CooperationRole == "coordinator" && r.ReviewerHandback != "" {
+		return "high", "cooperation_coordination", 1
+	}
 	return directRule(r)
 }
 

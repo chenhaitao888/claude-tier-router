@@ -100,13 +100,13 @@ func reportReadiness(status, message string) (ready, wholeTask bool) {
 func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	// One snapshot includes hooks AND workers seen only in the request ledger.
 	// A missing Stop hook or an unfinished sibling cannot enable cheap delivery.
+	// An unverified hand-back's Stop stays visible here: it is still evidence of
+	// delegation, and its empty tool_use_id holds delivery until it is verified.
 	rows, err := s.db.Query(`WITH RECURSIVE scope(prompt) AS (
         SELECT ?2 UNION SELECT h.owner_prompt FROM reviewer_handbacks h JOIN scope ON h.prompt=scope.prompt
         WHERE h.session=?1 AND h.owner_prompt<>''
     ), workers(prompt,agent) AS (
-        SELECT prompt,agent FROM cooperation_runs cr WHERE session=?1 AND prompt IN scope
-          AND NOT (COALESCE(json_extract(cr.payload,'$.stop_without_start'),0)=1 AND EXISTS(
-              SELECT 1 FROM reviewer_handbacks h WHERE h.session=cr.session AND h.prompt=cr.prompt AND h.agent=cr.agent AND h.owner_prompt=''))
+        SELECT prompt,agent FROM cooperation_runs WHERE session=?1 AND prompt IN scope
         UNION SELECT prompt,json_extract(payload,'$.agent_id') FROM records
          WHERE session=?1 AND prompt IN scope AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer'))
         SELECT r.payload FROM workers LEFT JOIN cooperation_runs r

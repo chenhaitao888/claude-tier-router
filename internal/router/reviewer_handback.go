@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
+	"sort"
 	"strings"
 	"time"
 )
@@ -55,15 +57,49 @@ func registerReviewerHandback(tx *sql.Tx, r Record) error {
 	if err != nil {
 		return err
 	}
-	return reconcileReviewerHandback(tx, r.Session, r.ReviewerHandback)
+	return reconcileHandbackSafely(tx, r.Session, r.ReviewerHandback)
+}
+
+// Attribution is bookkeeping on top of the write that triggered it (a request,
+// a Stop or the reviewer's final usage). A failure must not discard that write;
+// the next lifecycle write for this agent retries the attribution.
+func reconcileHandbackSafely(tx *sql.Tx, session, agent string) error {
+	if _, err := tx.Exec("SAVEPOINT reviewer_handback"); err != nil {
+		return err
+	}
+	if err := reconcileReviewerHandback(tx, session, agent); err != nil {
+		log.Printf("reviewer hand-back attribution deferred: %v", err)
+		if _, err = tx.Exec("ROLLBACK TO reviewer_handback"); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec("RELEASE reviewer_handback")
+	return err
 }
 
 // The last of three writes (frame, orphan Stop, successful reviewer response)
-// verifies ownership. All callers already hold SQLite's write lock.
+// verifies ownership. All callers already hold SQLite's write lock. Each
+// pending hand-back is judged on its own origins, so an older one that can
+// never be verified does not block a later hand-back from the same agent.
 func reconcileReviewerHandback(tx *sql.Tx, session, agent string) error {
-	var originJSON, stopJSON, root, inferredAt string
-	err := tx.QueryRow(`WITH candidates AS (
-		SELECT o.payload AS origin,h.payload AS stop,COALESCE(a.root,o.prompt) AS root,
+	// Each merge verifies one pending row, so this ends. Re-query after a merge:
+	// it changes the origin that the remaining candidates were read from.
+	for {
+		merged, err := reconcileOneHandback(tx, session, agent)
+		if err != nil || !merged {
+			return err
+		}
+	}
+}
+
+type handbackCandidate struct {
+	origin, stop     CooperationRun
+	root, inferredAt string
+}
+
+func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
+	rows, err := tx.Query(`WITH candidates AS (
+		SELECT p.prompt AS pending,o.payload AS origin,h.payload AS stop,COALESCE(a.root,o.prompt) AS root,
 			(SELECT CASE WHEN json_extract(r.payload,'$.http_status')=200 THEN r.started ELSE '' END
 			 FROM records r WHERE r.session=o.session AND r.prompt=o.prompt
 			 AND r.kind='inference' AND json_extract(r.payload,'$.agent_id')=o.agent
@@ -85,57 +121,75 @@ func reconcileReviewerHandback(tx *sql.Tx, session, agent string) error {
 		AND NOT EXISTS(SELECT 1 FROM records r WHERE r.session=p.session AND r.prompt=p.prompt
 			AND r.kind='inference' AND json_extract(r.payload,'$.agent_id')=p.agent)
 	) SELECT MIN(origin),MIN(stop),MIN(root),MIN(inferred_at)
-	  FROM candidates WHERE inferred_at IS NOT NULL HAVING COUNT(*)=1`, session, agent).Scan(&originJSON, &stopJSON, &root, &inferredAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+	  FROM candidates WHERE inferred_at IS NOT NULL GROUP BY pending HAVING COUNT(*)=1`, session, agent)
 	if err != nil {
-		return err
+		return false, err
 	}
+	var candidates []handbackCandidate
+	for rows.Next() {
+		var c handbackCandidate
+		var origin, stop string
+		if err = rows.Scan(&origin, &stop, &c.root, &c.inferredAt); err == nil {
+			err = errors.Join(json.Unmarshal([]byte(origin), &c.origin), json.Unmarshal([]byte(stop), &c.stop))
+		}
+		if err != nil {
+			rows.Close()
+			return false, err
+		}
+		candidates = append(candidates, c)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	// One attempt ends with one Stop: the earliest pending Stop claims it first.
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].stop.Updated.Before(candidates[j].stop.Updated) })
+	for _, c := range candidates {
+		if merged, err := mergeHandback(tx, session, agent, c); merged || err != nil {
+			return merged, err
+		}
+	}
+	return false, nil
+}
+
+func mergeHandback(tx *sql.Tx, session, agent string, c handbackCandidate) (bool, error) {
 	// An in-flight/failed dispatch is a competing owner, but cannot on its
 	// own verify a handback. Its final write may supply the missing evidence.
-	if inferredAt == "" {
-		return nil
+	if c.inferredAt == "" {
+		return false, nil
 	}
-	var origin, stop CooperationRun
-	if err = json.Unmarshal([]byte(originJSON), &origin); err != nil {
-		return err
-	}
-	if err = json.Unmarshal([]byte(stopJSON), &stop); err != nil {
-		return err
-	}
-	started, err := time.Parse(time.RFC3339Nano, inferredAt)
+	origin, stop, root := c.origin, c.stop, c.root
+	started, err := time.Parse(time.RFC3339Nano, c.inferredAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Updated is the latest Start for a running worker. Evidence from before
 	// a resume cannot establish ownership of that later attempt.
 	if root == stop.Prompt || origin.Status != "running" || origin.Updated.After(stop.Updated) ||
 		started.After(stop.Updated) || (origin.Attempts > 1 && started.Before(origin.Updated)) {
-		return nil
+		return false, nil
 	}
 	origin.Status, origin.Updated = stop.Status, stop.Updated
 	origin.DeliveryReady, origin.WholeTaskChecked = stop.DeliveryReady, stop.WholeTaskChecked
 	origin.ChangesRequired += stop.ChangesRequired
 	data, err := json.Marshal(origin)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.Exec("UPDATE cooperation_runs SET payload=? WHERE session=? AND prompt=? AND agent=?", string(data), session, origin.Prompt, agent); err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.Exec("DELETE FROM cooperation_runs WHERE session=? AND prompt=? AND agent=?", session, stop.Prompt, agent); err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.Exec("INSERT INTO task_continuations(session,prompt,root) VALUES(?,?,?)", session, stop.Prompt, root); err != nil {
-		return err
+		return false, err
 	}
 	// A wake-up can have linked to the provisional child while evidence was pending.
 	if _, err = tx.Exec("UPDATE task_continuations SET root=? WHERE session=? AND root=?", root, session, stop.Prompt); err != nil {
-		return err
+		return false, err
 	}
 	_, err = tx.Exec("UPDATE reviewer_handbacks SET owner_prompt=? WHERE session=? AND prompt=? AND agent=?", origin.Prompt, session, stop.Prompt, agent)
-	return err
+	return err == nil, err
 }
 
 func (s *Store) saveReviewerResult(ctx context.Context, r Record) error {
@@ -147,7 +201,7 @@ func (s *Store) saveReviewerResult(ctx context.Context, r Record) error {
 	if err = saveRecord(ctx, tx, r); err != nil {
 		return err
 	}
-	if err = reconcileReviewerHandback(tx, r.Session, r.Agent); err != nil {
+	if err = reconcileHandbackSafely(tx, r.Session, r.Agent); err != nil {
 		return err
 	}
 	return tx.Commit()

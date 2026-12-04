@@ -3,6 +3,8 @@ package router
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -360,5 +362,103 @@ func TestHandbackResumedReviewerNeedsCurrentAttemptEvidence(t *testing.T) {
 		if err != nil || (root == "task") != fresh {
 			t.Fatal(fresh, root, err)
 		}
+	}
+}
+
+// A hand-back whose owner is not verified yet (the request can come before the
+// Stop hook, or the origin can be ambiguous) is still the coordinator acting on
+// delegated work. It must not be routed by the previous question's wording.
+func TestUnverifiedHandbackStillRoutesAsCoordination(t *testing.T) {
+	const frame = reviewerHandbackPrefix + "shared\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	for _, ambiguous := range []bool{false, true} {
+		g, s, _ := lookupFixture(t)
+		g.Config.Classifier.Enabled = false
+		prompts := []string{"one"}
+		if ambiguous {
+			prompts = append(prompts, "two")
+		}
+		for _, prompt := range prompts {
+			main := coopRequest(CoordinatorModel, "整理注释", "")
+			main.Header.Set("x-claude-code-prompt-id", prompt)
+			coopSend(t, g, main, 200)
+			coopHook(t, g, "session", prompt, "shared", "reviewer", "SubagentStart", "")
+			r := coopRequest(ReviewerModel, "复核结果", "shared")
+			r.Header.Set("x-claude-code-prompt-id", prompt)
+			coopSend(t, g, r, 200)
+		}
+		if ambiguous {
+			coopHook(t, g, "session", "child", "shared", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+		}
+		body := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[{"role":"user","content":"整理注释"},
+			{"role":"assistant","content":"等待复核"},{"role":"user","content":%q}]}`, CoordinatorModel, frame)
+		req := request(body)
+		req.Header.Set("x-claude-code-prompt-id", "child")
+		id := coopSend(t, g, req, 200).Header().Get("X-Router-Request-Id")
+		rows, err := s.TaskRecords("session", "child", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec *Record
+		for i := range rows {
+			if rows[i].ID == id {
+				rec = &rows[i]
+			}
+		}
+		if rec == nil || rec.Actual != "high" {
+			t.Fatal("unverified hand-back routed by the previous question", ambiguous, rec)
+		}
+		// The unverified Stop is still delegation evidence for this prompt.
+		if ambiguous && (rec.Cooperation.DelegationObserved == nil || !*rec.Cooperation.DelegationObserved || rec.Cooperation.Followup != "changes_required") {
+			t.Fatal("pending reviewer verdict hidden from the coordinator", rec.Cooperation)
+		}
+	}
+}
+
+// An older hand-back that can never be verified must not block a later one.
+func TestStaleHandbackDoesNotBlockLaterOne(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	handback := func(prompt string) {
+		coopHook(t, g, "session", prompt, "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+		r := coopRequest(CoordinatorModel, reviewerHandbackPrefix+"r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>", "")
+		r.Header.Set("x-claude-code-prompt-id", prompt)
+		coopSend(t, g, r, 200)
+	}
+	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "首次复核", "r"), 200)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+	handback("stale") // the resumed attempt made no request yet: stays unverified
+	coopSend(t, g, coopRequest(ReviewerModel, "第二次复核", "r"), 200)
+	handback("later")
+	if root, err := s.existingTaskPrompt("session", "stale"); err != nil || root != "stale" {
+		t.Fatal("unverified hand-back merged", root, err)
+	}
+	if root, err := s.existingTaskPrompt("session", "later"); err != nil || root != "task" {
+		t.Fatal("a stale pending hand-back blocked a verifiable one", root, err)
+	}
+}
+
+// Attribution is bookkeeping on top of the write that triggered it. Its
+// failure must not discard the reviewer's final usage record.
+func TestHandbackAttributionFailureKeepsReviewerRecord(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.db.Exec("DROP TABLE reviewer_handbacks"); err != nil {
+		t.Fatal(err)
+	}
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(io.Discard)
+	rec := Record{ID: "final", Kind: "inference", Session: "s", Prompt: "task", Agent: "r", Class: "subagent", Started: time.Now(),
+		Cooperation: &CooperationTrace{Role: "reviewer"}, Actual: "high", HTTPStatus: 200, Complete: true, CostStatus: "usage_calculated"}
+	if err = s.Save(rec); err != nil {
+		t.Fatal("attribution failure rejected the record", err)
+	}
+	rows, err := s.Records(10)
+	if err != nil || len(rows) != 1 || rows[0].CostStatus != "usage_calculated" {
+		t.Fatal("reviewer usage record lost", rows, err)
 	}
 }
