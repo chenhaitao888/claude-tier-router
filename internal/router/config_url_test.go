@@ -68,3 +68,33 @@ func TestProxyThroughLocalhostUpstream(t *testing.T) {
 		t.Fatalf("localhost proxy failed: %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestListenRequiresCanonicalNumericPort(t *testing.T) {
+	// The launcher finds the daemon by the configured text and treats only "0"
+	// as dynamic, so every other accepted spelling must be the port it probes.
+	for _, tc := range []struct {
+		listen string
+		ok     bool
+	}{
+		{"127.0.0.1:8787", true},
+		{"127.0.0.1:0", true},
+		{"[::1]:65535", true},
+		{"127.0.0.1:", false},
+		{"127.0.0.1:00", false},
+		{"127.0.0.1:08787", false},
+		{"127.0.0.1:+8787", false},
+		{"127.0.0.1:65536", false},
+		{"127.0.0.1:-1", false},
+		{"127.0.0.1:http", false},
+		{"127.0.0.1: 8787", false},
+	} {
+		t.Run(tc.listen, func(t *testing.T) {
+			c := testConfig()
+			c.Listen = tc.listen
+			err := c.Validate()
+			if (err == nil) != tc.ok {
+				t.Fatalf("Validate() = %v; accepted want %t", err, tc.ok)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -139,9 +140,14 @@ func (c Config) Validate() error {
 	if c.Cooperation.Enabled && c.Mode != "auto" {
 		return errors.New("cooperation requires mode auto")
 	}
-	host, _, err := net.SplitHostPort(c.Listen)
+	host, port, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	// Launchers find the gateway by this exact text and treat only "0" as a
+	// dynamic port, so "127.0.0.1:" or "08787" would start unreachable daemons.
+	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 || strconv.Itoa(n) != port {
+		return errors.New("listen port must be a number from 0 to 65535")
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !ip.IsLoopback() {

@@ -3,6 +3,7 @@ package main
 import (
 	"claude-tier-router/internal/router"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,6 +153,15 @@ func TestInstalledCommandPreservesWorkDirectoryAndDatabase(t *testing.T) {
 	if string(after) != config {
 		t.Fatal("configuration modified")
 	}
+	// Scripts running router claude -p need Claude's own exit status.
+	failing := exec.Command("/bin/sh", "-c", "router claude -- -p fixture")
+	failing.Dir = work
+	failing.Env = append(cmd.Env, "ROUTER_TEST_EXIT_CODE=7")
+	out, err = failing.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 || strings.Contains(string(out), "exit status") {
+		t.Fatalf("Claude exit status not passed through: %v %s", err, out)
+	}
 }
 
 // This helper is the fake Claude executable. It verifies a live local gateway
@@ -221,6 +232,9 @@ func TestClaudeStubProcess(t *testing.T) {
 			}
 		}
 		fmt.Println("stub Claude connected to router")
+		if code, err := strconv.Atoi(os.Getenv("ROUTER_TEST_EXIT_CODE")); err == nil {
+			os.Exit(code)
+		}
 		return
 	}
 	t.Fatal("session settings not supplied")

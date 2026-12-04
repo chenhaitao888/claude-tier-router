@@ -13,7 +13,14 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	err := run(os.Args[1:])
+	// Claude reports its own failure; scripts need its exit status, not ours.
+	// run has already returned, so its deferred cleanup is done.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		os.Exit(max(1, exit.ExitCode())) // -1 means it was killed by a signal
+	}
+	if err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}

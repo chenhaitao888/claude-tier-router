@@ -25,6 +25,8 @@ done
 
 command -v go >/dev/null 2>&1 || { printf '%s\n' 'Go 1.23 or newer is required to install router.' >&2; exit 1; }
 mkdir -p "$router_bin_dir"
+# PATH may name the directory through a symlink (e.g. a dotfile-managed ~/.local).
+router_bin_logical=$(CDPATH= cd -- "$router_bin_dir" && pwd -L)
 router_bin_dir=$(CDPATH= cd -- "$router_bin_dir" && pwd -P)
 router_target="$router_source_dir/bin/router"
 router_command="$router_bin_dir/router"
@@ -47,7 +49,7 @@ if [ ! -f "$router_source_dir/config.json" ]; then
 fi
 
 case ":$PATH:" in
-    *":$router_bin_dir:"*) ;;
+    *":$router_bin_dir:"* | *":$router_bin_logical:"*) ;;
     *)
         router_path_line='export PATH="$HOME/.local/bin:$PATH"'
         router_append_path() {
