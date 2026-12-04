@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"claude-tier-router/internal/router"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -378,5 +379,73 @@ func testConcurrentLaunchers(t *testing.T, dynamicPort bool) {
 		if stat.Mode().Perm() != 0600 {
 			t.Fatal("runtime file permissions", path, stat.Mode())
 		}
+	}
+}
+
+// Stopping the gateway must not close the ledger under a request that is still
+// finishing, or its record stays in progress with no usage or cost.
+func TestForcedStopPersistsInFlightRequest(t *testing.T) {
+	started := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"fixture-high\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n")
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer up.Close()
+	dir := t.TempDir()
+	c := router.Config{Listen: "127.0.0.1:0", Database: filepath.Join(dir, "data", "ledger.db"), Mode: "high", Policy: router.Policy{Version: "test", EstimatedOutputTokens: 100}, Classifier: router.ClassifierConfig{TimeoutMS: 1000, MaxChars: 1000}}
+	c.High = router.Provider{BaseURL: up.URL, Model: "fixture-high", APIKey: "fixture-high-secret", Auth: "api_key", ContextTokens: 200000, Cache: router.CacheConfig{Kind: "none", TTLSeconds: 300}}
+	c.Low = c.High
+	served := make(chan error, 1)
+	go func() { served <- serveRuntime(c, false) }()
+	var address string
+	var info runtimeInfo
+	for deadline := time.Now().Add(5 * time.Second); address == ""; {
+		if a, i, err := findRuntime(c); err == nil {
+			address, info = a, i
+		} else if time.Now().After(deadline) {
+			t.Fatal("runtime did not start", err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	go func() {
+		request, _ := http.NewRequest("POST", address+"/v1/messages", strings.NewReader(`{"model":"router-auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`))
+		request.Header.Set("x-claude-code-session-id", "session")
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			io.Copy(io.Discard, response.Body)
+			response.Body.Close()
+		}
+	}()
+	<-started
+	if err := stopRuntime(address, info.RunID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	s, err := router.OpenStore(c.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.Records(10)
+	if err != nil || len(rows) != 1 || rows[0].CostStatus == "in_progress" || rows[0].Complete {
+		t.Fatal("interrupted request was not finalized before the ledger closed", rows, err)
+	}
+}
+
+func TestConcurrentStopIsNotAnActiveSessionError(t *testing.T) {
+	control := &runtimeControl{info: runtimeInfo{Service: "claude-tier-router", Protocol: runtimeProtocol, RunID: "current"}, stop: make(chan struct{})}
+	srv := httptest.NewServer(control)
+	defer srv.Close()
+	// Another launcher already replaced or is stopping the idle gateway.
+	if err := stopRuntime(srv.URL, "replaced", false); !errors.Is(err, errRuntimeChanged) {
+		t.Fatal("a changed runtime must let the launcher probe again", err)
+	}
+	control.info.ActiveClients = 1
+	if err := stopRuntime(srv.URL, "current", false); err == nil || errors.Is(err, errRuntimeChanged) {
+		t.Fatal("active sessions must still block a non-forced stop", err)
 	}
 }

@@ -45,6 +45,7 @@ type runtimeControl struct {
 	info            runtimeInfo
 	configID, build string
 	stop            chan struct{}
+	requests        sync.WaitGroup // in-flight /v1/messages handlers
 }
 type runtimeCommand struct {
 	RunID       string `json:"run_id"`
@@ -134,11 +135,34 @@ func (c *runtimeControl) trackRequests(next http.Handler) http.Handler {
 				return
 			}
 			c.info.ActiveRequests++
+			c.requests.Add(1) // under mu while not stopping, so never after waitRequests starts
 			c.mu.Unlock()
-			defer func() { c.mu.Lock(); c.info.ActiveRequests--; c.mu.Unlock() }()
+			defer func() { c.mu.Lock(); c.info.ActiveRequests--; c.mu.Unlock(); c.requests.Done() }()
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// shutdown refuses new requests, drains the server, and waits a bounded time
+// for handlers. Server.Close does not wait for them, and an interrupted stream
+// must persist its final record before the gateway and store close.
+func (c *runtimeControl) shutdown(server *http.Server, grace time.Duration) bool {
+	c.mu.Lock()
+	c.info.Stopping = true
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if server.Shutdown(ctx) != nil {
+		server.Close()
+	}
+	done := make(chan struct{})
+	go func() { c.requests.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(grace):
+		return false
+	}
 }
 
 func runtimeFiles(c router.Config) (state, lock, log string) {
@@ -197,6 +221,7 @@ func validRuntimeAddress(address string) bool {
 
 var errOtherService = errors.New("configured port belongs to an older Router or another service; close the old instance or choose a different listen port")
 var errRuntimeMismatch = errors.New("configuration_or_binary_changed")
+var errRuntimeChanged = errors.New("gateway changed or is already stopping")
 
 func probeRuntime(address string) (runtimeInfo, error) {
 	var info runtimeInfo
@@ -284,6 +309,11 @@ func stopRuntime(address, runID string, force bool) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		var failure struct{ Error string }
+		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure)
+		if failure.Error == "runtime_changed" {
+			return errRuntimeChanged
+		}
 		return errors.New("gateway has active sessions or has changed; close those sessions first, or use router stop -force to interrupt them")
 	}
 	deadline := time.Now().Add(8 * time.Second)
@@ -328,7 +358,13 @@ func ensureRuntime(c router.Config, configPath string) (*runtimeLease, error) {
 				return nil, fmt.Errorf("gateway configuration or binary differs (active sessions: %d, in-flight requests: %d); close active sessions and restart the gateway", info.ActiveClients, info.ActiveRequests)
 			}
 			if err := stopRuntime(address, info.RunID, false); err != nil {
-				return nil, err
+				if !errors.Is(err, errRuntimeChanged) {
+					return nil, err
+				}
+				// A concurrent launcher stopped the same idle gateway first and is
+				// replacing it; probe again instead of failing or racing it.
+				time.Sleep(50 * time.Millisecond)
+				continue
 			}
 			started = false
 		}
@@ -431,10 +467,8 @@ func serveRuntime(c router.Config, sharedChild bool) error {
 	errs := make(chan error, 1)
 	go func() { errs <- server.Serve(listener) }()
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if server.Shutdown(ctx) != nil {
-			server.Close()
+		if !control.shutdown(server, 5*time.Second) {
+			fmt.Fprintln(os.Stderr, "router: in-flight requests did not finish; their ledger records may stay in progress")
 		}
 	}()
 	address := "http://" + listener.Addr().String()
