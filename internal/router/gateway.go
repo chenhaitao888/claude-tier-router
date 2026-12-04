@@ -266,9 +266,10 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		reused := false
 		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
 			questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, skip)
-			if questionReview.needsReviewer() {
+			if questionReview.needsReviewer() && !req.ExecutorDelegated {
 				// The reviewer uses its own high-tier branch. Its return must
 				// not trigger the ordinary thinking override on this parent.
+				// An executor's return is ordinary coordination and still may.
 				req.KeepLowReviewHistory = true
 				skip = classifierSkip(g.Config, req, b, tier)
 			}

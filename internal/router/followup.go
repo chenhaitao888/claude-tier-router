@@ -100,11 +100,14 @@ func reportReadiness(status, message string) (ready, wholeTask bool) {
 func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	// One snapshot includes hooks AND workers seen only in the request ledger.
 	// A missing Stop hook or an unfinished sibling cannot enable cheap delivery.
-	rows, err := s.db.Query(`WITH workers(agent) AS (
-        SELECT agent FROM cooperation_runs WHERE session=?1 AND prompt=?2
-        UNION SELECT json_extract(payload,'$.agent_id') FROM records
-         WHERE session=?1 AND prompt=?2 AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer'))
-        SELECT r.payload FROM workers LEFT JOIN cooperation_runs r
+	// The role comes from the ledger too, so a worker whose Stop hook is missing
+	// is still known as an executor or a reviewer.
+	rows, err := s.db.Query(`WITH seen(agent,role) AS (
+        SELECT agent,json_extract(payload,'$.role') FROM cooperation_runs WHERE session=?1 AND prompt=?2
+        UNION SELECT json_extract(payload,'$.agent_id'),json_extract(payload,'$.cooperation.role') FROM records
+         WHERE session=?1 AND prompt=?2 AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer')),
+        workers(agent,role) AS (SELECT agent,MIN(role) FROM seen GROUP BY agent)
+        SELECT r.payload,workers.role FROM workers LEFT JOIN cooperation_runs r
           ON r.session=?1 AND r.prompt=?2 AND r.agent=workers.agent ORDER BY workers.agent`, rec.Session, rec.Prompt)
 	if err != nil {
 		return err
@@ -115,9 +118,12 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	var lastIssue time.Time
 	for rows.Next() {
 		req.CooperationDelegated = true
-		var raw sql.NullString
-		if err = rows.Scan(&raw); err != nil {
+		var raw, role sql.NullString
+		if err = rows.Scan(&raw, &role); err != nil {
 			return err
+		}
+		if role.String != "reviewer" {
+			req.ExecutorDelegated = true
 		}
 		if !raw.Valid {
 			hold = "missing_report"

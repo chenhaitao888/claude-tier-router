@@ -176,6 +176,24 @@ func TestLockedQuestionReassessedOnceAndUsesIndependentReviewer(t *testing.T) {
 	t.Fatal("question missing from the dashboard")
 }
 
+// Only a reviewer's return keeps the Flash-signed parent on low. An executor's
+// return on a question judged complex is ordinary coordination and plans on high.
+func TestLockedComplexQuestionPlansOnHighAfterExecutorReturn(t *testing.T) {
+	f := newReviewFixture(t)
+	g := f.g
+	coopSend(t, g, coopRequest(CoordinatorModel, "列出字段", ""), 200)
+	coopSend(t, g, lockedQuestion("exec", perfQuestion, true), 200)
+	coopHook(t, g, "session", "exec", "worker-1", "executor", "SubagentStart", "")
+	worker := coopRequest(ExecutorModel, "Measure the extra validation call", "worker-1")
+	worker.Header.Set("x-claude-code-prompt-id", "exec")
+	coopSend(t, g, worker, 200)
+	coopHook(t, g, "session", "exec", "worker-1", "executor", "SubagentStop", `{"status":"needs_design"}`)
+	coopSend(t, g, lockedQuestion("exec", perfQuestion, true), 200)
+	if f.classifies != 1 || len(f.models) != 4 || f.models[1] != g.Config.Low.Model || f.models[3] != g.Config.High.Model {
+		t.Fatal("complex question must get high-tier planning after an executor returns", f.classifies, f.models)
+	}
+}
+
 func TestLockedQuestionSimpleUnknownAndNotifications(t *testing.T) {
 	f := newReviewFixture(t)
 	g := f.g

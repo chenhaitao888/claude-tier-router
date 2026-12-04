@@ -17,6 +17,8 @@ type Request struct {
 	RequestClass         string
 	CooperationRole      string
 	CooperationDelegated bool
+	// Any delegated worker for this question other than a reviewer.
+	ExecutorDelegated    bool
 	KeepLowReviewHistory bool
 	CurrentUserText      string
 	CooperationFollowup  string
