@@ -612,3 +612,139 @@ func TestAttributionOutagePreservesInferenceAndStopAndRetries(t *testing.T) {
 		t.Fatal(runs, err)
 	}
 }
+
+// Only a reviewer hand-back that can still be verified holds its prompt on the
+// pending route. A frame from another worker, or one whose evidence never came
+// within the window, must let later rounds route normally.
+func TestUnverifiableHandbackDoesNotPinItsPrompt(t *testing.T) {
+	const frame = reviewerHandbackPrefix + "w\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	for _, tc := range []struct {
+		name, role string
+		age        time.Duration
+		pinned     bool
+	}{
+		{"reviewer awaiting its Stop", "reviewer", 0, true},
+		{"reviewer evidence never came", "reviewer", pendingHandbackWindow + time.Minute, false},
+		{"executor frame cannot verify", "executor", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, s, _ := lookupFixture(t)
+			g.Config.Classifier.Enabled = false
+			model := ReviewerModel
+			if tc.role == "executor" {
+				model = ExecutorModel
+			}
+			coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+			coopHook(t, g, "session", "task", "w", tc.role, "SubagentStart", "")
+			coopSend(t, g, coopRequest(model, "处理", "w"), 200)
+			first := coopRequest(CoordinatorModel, frame, "") // its Stop hook never arrives
+			first.Header.Set("x-claude-code-prompt-id", "child")
+			coopSend(t, g, first, 200)
+			if tc.age > 0 {
+				if _, err := s.db.Exec("UPDATE records SET started=? WHERE session='session' AND prompt='child'",
+					time.Now().Add(-tc.age).UTC().Format(time.RFC3339Nano)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[{"role":"user","content":%q},
+				{"role":"assistant","content":"处理中"},{"role":"user","content":"整理注释"}]}`, CoordinatorModel, frame)
+			later := request(body)
+			later.Header.Set("x-claude-code-prompt-id", "child")
+			id := coopSend(t, g, later, 200).Header().Get("X-Router-Request-Id")
+			rows, err := s.TaskRecords("session", "child", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range rows {
+				if rec.ID == id {
+					if pinned := rec.Decision.Reasons[0] == "reviewer_handback_coordination"; pinned != tc.pinned {
+						t.Fatal("pending route", pinned, rec.Decision.Reasons)
+					}
+					return
+				}
+			}
+			t.Fatal("later request missing")
+		})
+	}
+}
+
+// A pending hand-back keeps coordination on high, but a verified cheap
+// delivery step for this tool round still applies.
+func TestVerifiedDeliveryStillAppliesWhileHandbackPending(t *testing.T) {
+	r := Request{CooperationRole: "coordinator", CooperationDelegated: true, PendingHandback: true, CooperationFollowup: formatResults}
+	if tier, reason, _ := Rule(r); tier != "low" || reason != "cooperation_"+formatResults {
+		t.Fatal(tier, reason)
+	}
+}
+
+// A frame whose Stop hook was lost belongs to an earlier attempt once the
+// reviewer has made a successful request after it. It must not block the
+// genuine hand-back of the later attempt.
+func TestLostStopDoesNotBlockLaterHandback(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	frame := func(prompt string) {
+		r := coopRequest(CoordinatorModel, reviewerHandbackPrefix+"r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>", "")
+		r.Header.Set("x-claude-code-prompt-id", prompt)
+		coopSend(t, g, r, 200)
+	}
+	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "首次复核", "r"), 200)
+	frame("lost")                                                           // this attempt's Stop hook never arrives
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "") // ignored: the run still looks running
+	coopSend(t, g, coopRequest(ReviewerModel, "第二次复核", "r"), 200)
+	coopHook(t, g, "session", "later", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+	frame("later")
+	if root, err := s.existingTaskPrompt("session", "lost"); err != nil || root != "lost" {
+		t.Fatal("unverified hand-back merged", root, err)
+	}
+	if root, err := s.existingTaskPrompt("session", "later"); err != nil || root != "task" {
+		t.Fatal("a frame without its Stop blocked the later attempt", root, err)
+	}
+}
+
+// A verified hand-back keeps the signed parent on its model only while the
+// hand-back itself drives the turn. Once the coordinator delegates new work
+// there, that worker's return is ordinary coordination, as in any other turn.
+func TestNewDelegationInVerifiedHandbackFollowsOrdinaryPolicy(t *testing.T) {
+	const frame = reviewerHandbackPrefix + "r\">\n[Subagent hand-back] Result:\n  fixture\n</agent-message>"
+	const signed = `{"role":"assistant","content":[{"type":"thinking","signature":"flash-signature","thinking":"fixture"},{"type":"text","text":"处理中"}]}`
+	for _, delegated := range []bool{false, true} {
+		g, s, _ := lookupFixture(t)
+		g.Config.Classifier.Enabled = false
+		g.Config.Cooperation.DisableLockedQuestionReview = true
+		coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200) // the branch starts on low
+		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+		coopSend(t, g, coopRequest(ReviewerModel, "复核结果", "r"), 200)
+		coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+		send := func(last string) *Record {
+			body := fmt.Sprintf(`{"model":%q,"max_tokens":100,"messages":[{"role":"user","content":"整理注释"},%s,{"role":"user","content":%q}%s]}`,
+				CoordinatorModel, signed, frame, last)
+			r := request(body)
+			r.Header.Set("x-claude-code-prompt-id", "child")
+			id := coopSend(t, g, r, 200).Header().Get("X-Router-Request-Id")
+			rows, err := s.TaskRecords("session", "task", 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range rows {
+				if rows[i].ID == id {
+					return &rows[i]
+				}
+			}
+			t.Fatal("request missing from the original task")
+			return nil
+		}
+		if rec := send(""); rec.Actual != "low" {
+			t.Fatal("the hand-back alone moved the signed parent", rec.Decision.Reasons)
+		}
+		if delegated {
+			coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStart", "")
+			coopHook(t, g, "session", "child", "r2", "reviewer", "SubagentStop", `{"status":"passed"}`)
+		}
+		rec := send("," + signed + `,{"role":"user","content":"继续"}`)
+		if want := map[bool]string{false: "low", true: "high"}[delegated]; rec.Actual != want {
+			t.Fatal("new delegation in a verified hand-back", delegated, rec.Actual, rec.Decision.Reasons)
+		}
+	}
+}

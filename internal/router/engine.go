@@ -92,18 +92,21 @@ func (e *Engine) Acquire(key string) (*branch, func()) {
 	return b, func() { b.mu.Unlock(); e.mu.Lock(); b.refs--; b.Last = time.Now(); e.mu.Unlock() }
 }
 func Rule(r Request) (string, string, float64) {
+	coordinator := r.CooperationRole == "coordinator"
+	// A verified delivery step for this tool round is cheap even while a
+	// hand-back is pending: it needs a matching executor receipt.
+	if coordinator && r.CooperationDelegated && !r.ComplexContent && r.ToolFailureCount() == 0 {
+		switch r.CooperationFollowup {
+		case formatResults, writeApproved:
+			return "low", "cooperation_" + r.CooperationFollowup, 1
+		}
+	}
 	// Pending reviewer work stays under coordination across tool rounds. This
 	// recommendation alone cannot transfer prior signatures to a new model.
-	if r.CooperationRole == "coordinator" && (r.PendingHandback || r.ReviewerHandback != "") {
+	if coordinator && (r.PendingHandback || r.ReviewerHandback != "") {
 		return "high", "reviewer_handback_coordination", 1
 	}
-	if r.CooperationRole == "coordinator" && r.CooperationDelegated {
-		if !r.ComplexContent && r.ToolFailureCount() == 0 {
-			switch r.CooperationFollowup {
-			case formatResults, writeApproved:
-				return "low", "cooperation_" + r.CooperationFollowup, 1
-			}
-		}
+	if coordinator && r.CooperationDelegated {
 		return "high", "cooperation_coordination", 1
 	}
 	return directRule(r)
@@ -347,8 +350,11 @@ func historyOverrideReason(c Config, r Request) string {
 		}
 	}
 	tier, reason, _ := Rule(r)
-	// An independent review alone cannot change the model of its signed parent.
-	// Explicit capability or complexity upgrades still follow the direct rule.
+	// An independent review alone cannot change the model of its locked parent
+	// (thinking history, or text history with allow_text_switch=false). This
+	// covers the hand-back and the work it drives; VerifiedHandback is cleared
+	// once the turn delegates new work. Explicit capability or complexity
+	// upgrades still follow the direct rule.
 	if reason == "reviewer_handback_coordination" || (reason == "cooperation_coordination" && r.VerifiedHandback) {
 		if r.ExecutorReturned {
 			return "cooperation_coordination" + suffix

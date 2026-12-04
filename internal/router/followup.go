@@ -98,6 +98,16 @@ func reportReadiness(status, message string) (ready, wholeTask bool) {
 	return slices.ContainsFunc(report.Evidence, hasText), false
 }
 
+// The frame, the reviewer's Stop and its final response normally land within
+// seconds of one another. A hand-back still unverified after this window will
+// not gain its evidence, so it stops holding its prompt on the pending route.
+const pendingHandbackWindow = 5 * time.Minute
+
+func recentHandback(started string) bool {
+	at, err := time.Parse(time.RFC3339Nano, started)
+	return err == nil && time.Since(at) < pendingHandbackWindow
+}
+
 func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	// Read the hand-back marker, its verified scope and all workers in one
 	// snapshot. The first main record remains authoritative even before Stop.
@@ -106,17 +116,21 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 		WHERE h.session=?1 AND h.owner_prompt<>''`
 	queryWorkers := func(scope string) (*sql.Rows, error) {
 		return s.db.Query(`WITH RECURSIVE scope(prompt) AS (`+scope+`),
-		state(has_frame,verified) AS (SELECT
-			COALESCE((SELECT json_extract(payload,'$.reviewer_handback_agent_id') FROM records
-			 WHERE session=?1 AND prompt=?2 AND kind='inference' AND
-			 COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1),'')<>'',EXISTS(SELECT 1 FROM scope WHERE prompt<>?2)),
+		frame(agent,started) AS (SELECT COALESCE(json_extract(payload,'$.reviewer_handback_agent_id'),''),started FROM records
+			WHERE session=?1 AND prompt=?2 AND kind='inference' AND
+			COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1),
+		state(frame_agent,frame_at,frame_reviewer,verified) AS (SELECT
+			COALESCE((SELECT agent FROM frame),''),COALESCE((SELECT started FROM frame),''),
+			EXISTS(SELECT 1 FROM frame JOIN cooperation_runs cr ON cr.session=?1 AND cr.agent=frame.agent AND cr.prompt<>?2
+				WHERE frame.agent<>'' AND json_extract(cr.payload,'$.role')='reviewer'),
+			EXISTS(SELECT 1 FROM scope WHERE prompt<>?2)),
 		sources(prompt,agent,dispatched) AS (
 			SELECT prompt,agent,0 FROM cooperation_runs WHERE session=?1 AND prompt IN scope
 			UNION ALL SELECT prompt,json_extract(payload,'$.agent_id'),json_extract(payload,'$.actual_tier') IN ('high','low')
 			FROM records WHERE session=?1 AND prompt IN scope AND kind='inference'
 			AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer')
 		), workers AS (SELECT prompt,agent,MAX(dispatched) dispatched FROM sources GROUP BY prompt,agent)
-		SELECT state.has_frame,state.verified,workers.agent,COALESCE(workers.dispatched,0),r.payload FROM state LEFT JOIN workers ON 1
+		SELECT state.frame_agent,state.frame_at,state.frame_reviewer,state.verified,workers.prompt,workers.agent,COALESCE(workers.dispatched,0),r.payload FROM state LEFT JOIN workers ON 1
 		LEFT JOIN cooperation_runs r ON r.session=?1 AND r.prompt=workers.prompt AND r.agent=workers.agent
 		ORDER BY workers.prompt,workers.agent`, rec.Session, rec.Prompt)
 	}
@@ -131,21 +145,31 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	}
 	defer rows.Close()
 	byCall := make(map[string]CooperationRun)
+	// verifiedScope: this turn continues a verified hand-back. delegatedHere:
+	// the coordinator has since delegated new work in this same turn.
+	var verifiedScope, delegatedHere bool
 	var hold, issue string
 	var lastIssue time.Time
 	for rows.Next() {
-		var raw, agent sql.NullString
-		var frame, verified, dispatched bool
-		if err = rows.Scan(&frame, &verified, &agent, &dispatched, &raw); err != nil {
+		var raw, workerPrompt, agent sql.NullString
+		var frameAgent, frameAt string
+		var frameReviewer, verified, dispatched bool
+		if err = rows.Scan(&frameAgent, &frameAt, &frameReviewer, &verified, &workerPrompt, &agent, &dispatched, &raw); err != nil {
 			return err
 		}
-		req.VerifiedHandback = verified
-		req.PendingHandback = req.PendingHandback || (frame && !verified)
+		verifiedScope = verified
+		// Only a frame from a known reviewer can be verified, and only while
+		// its evidence can still arrive. Others route as ordinary turns.
+		if frameAgent != "" && !verified && frameReviewer && recentHandback(frameAt) {
+			req.PendingHandback = true
+		}
 		if !agent.Valid {
 			continue
 		}
 		req.CooperationDelegated = true
+		local := workerPrompt.String == rec.Prompt
 		if !raw.Valid {
+			delegatedHere = delegatedHere || local
 			hold = "missing_report"
 			continue
 		}
@@ -153,7 +177,12 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 		if err = json.Unmarshal([]byte(raw.String), &run); err != nil {
 			return err
 		}
-		if run.StopWithoutStart && run.ToolUseID == "" && !dispatched {
+		// A Stop without a Start here is another worker's hand-back, not work
+		// this turn delegated.
+		if local && !run.StopWithoutStart {
+			delegatedHere = true
+		}
+		if run.StopWithoutStart && run.ToolUseID == "" && !dispatched && time.Since(run.Updated) < pendingHandbackWindow {
 			req.PendingHandback = true
 		}
 		var problem string
@@ -184,6 +213,9 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	// The hand-back's restriction on a signed parent covers the work it drove.
+	// A worker delegated in this turn returns under the ordinary policy.
+	req.VerifiedHandback = verifiedScope && !delegatedHere
 	rec.Cooperation.DelegationObserved = &req.CooperationDelegated
 	if !req.CooperationDelegated {
 		return nil

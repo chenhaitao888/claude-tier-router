@@ -86,6 +86,25 @@ type handbackMatch struct {
 	stop                     *CooperationRun
 	root                     string
 	frame, success, inFlight bool
+	// claim is when this child first said the attempt ended (its frame or
+	// Stop). latestSuccess is the owner's newest eligible successful request.
+	claim, latestSuccess time.Time
+}
+
+type handbackPair struct{ child, owner string }
+
+// Another child of the same owner competes for the attempt unless it is
+// provably older: the reviewer made a successful request after that child
+// claimed the attempt had ended, so its claim belongs to an earlier attempt
+// (e.g. one whose Stop hook was lost). A child whose eligible requests all
+// failed cannot claim the attempt; an in-flight request can still gain evidence.
+func hasRival(matches map[handbackPair]handbackMatch, k handbackPair, m handbackMatch) bool {
+	for k2, m2 := range matches {
+		if k2.owner == k.owner && k2.child != k.child && (m2.success || m2.inFlight) && !m2.claim.Before(m.latestSuccess) {
+			return true
+		}
+	}
+	return false
 }
 
 // Use the first main frame and the orphan Stop independently. When two
@@ -97,7 +116,7 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 			AND json_extract(payload,'$.reviewer_handback_agent_id')=?2
 		UNION SELECT prompt FROM cooperation_runs WHERE session=?1 AND agent=?2 AND json_extract(payload,'$.stop_without_start')=1
 	), pending AS (
-		SELECT hints.prompt, m.rowid AS frame_row, h.payload AS stop FROM hints
+		SELECT hints.prompt, m.rowid AS frame_row, m.started AS frame_at, h.payload AS stop FROM hints
 		LEFT JOIN records m ON m.rowid=(SELECT rowid FROM records WHERE session=?1 AND prompt=hints.prompt AND kind='inference'
 			AND COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1)
 		LEFT JOIN cooperation_runs h ON h.session=?1 AND h.prompt=hints.prompt AND h.agent=?2
@@ -110,7 +129,7 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 			AND json_extract(child.payload,'$.agent_id')=?2)
 	)
 	SELECT p.prompt,p.frame_row IS NOT NULL,COALESCE(p.stop,'null'),o.payload,COALESCE(a.root,o.prompt),
-		r.started,COALESCE(json_extract(r.payload,'$.http_status'),0)
+		r.started,COALESCE(json_extract(r.payload,'$.http_status'),0),COALESCE(p.frame_at,'')
 	FROM pending p JOIN cooperation_runs o ON o.session=?1 AND o.agent=?2 AND o.prompt<>p.prompt AND o.prompt<>''
 	JOIN records r ON r.session=o.session AND r.prompt=o.prompt AND r.kind='inference'
 	LEFT JOIN task_continuations a ON a.session=o.session AND a.prompt=o.prompt
@@ -121,15 +140,13 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		return false, err
 	}
 	defer rows.Close()
-	type pair struct{ child, owner string }
-	matches := make(map[pair]handbackMatch)
+	matches := make(map[handbackPair]handbackMatch)
 	ownersPerChild := make(map[string]int)
-	childrenPerOwner := make(map[string]int)
 	for rows.Next() {
 		var m handbackMatch
-		var child, stop, origin, at string
+		var child, stop, origin, at, frameAt string
 		var status int
-		if err := rows.Scan(&child, &m.frame, &stop, &origin, &m.root, &at, &status); err != nil {
+		if err := rows.Scan(&child, &m.frame, &stop, &origin, &m.root, &at, &status, &frameAt); err != nil {
 			return false, err
 		}
 		if err := json.Unmarshal([]byte(origin), &m.origin); err != nil {
@@ -148,13 +165,25 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		if m.origin.Attempts > 1 && m.origin.Status == "running" && started.Before(m.origin.Updated) {
 			continue
 		}
-		key := pair{child, m.origin.Prompt}
+		if frameAt != "" {
+			if m.claim, err = time.Parse(time.RFC3339Nano, frameAt); err != nil {
+				return false, err
+			}
+		}
+		if m.stop != nil && (m.claim.IsZero() || m.stop.Updated.Before(m.claim)) {
+			m.claim = m.stop.Updated
+		}
+		key := handbackPair{child, m.origin.Prompt}
 		prev, exists := matches[key]
 		if !exists {
 			ownersPerChild[child]++
 		}
 		m.success = prev.success || status == 200
 		m.inFlight = prev.inFlight || status == 0
+		m.latestSuccess = prev.latestSuccess
+		if status == 200 && started.After(m.latestSuccess) {
+			m.latestSuccess = started
+		}
 		matches[key] = m
 	}
 	if err := rows.Err(); err != nil {
@@ -163,15 +192,8 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 	if err := rows.Close(); err != nil {
 		return false, err
 	}
-	// An older frame whose only eligible requests have definitively failed
-	// cannot claim the attempt. An in-flight request can still gain evidence.
 	for k, m := range matches {
-		if m.success || m.inFlight {
-			childrenPerOwner[k.owner]++
-		}
-	}
-	for k, m := range matches {
-		if ownersPerChild[k.child] != 1 || childrenPerOwner[k.owner] != 1 || !m.frame || m.stop == nil || !m.success || m.origin.Status != "running" {
+		if ownersPerChild[k.child] != 1 || !m.frame || m.stop == nil || !m.success || m.origin.Status != "running" || hasRival(matches, k, m) {
 			continue
 		}
 		return true, mergeHandback(tx, session, agent, m)
