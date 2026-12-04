@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "reviewer-handback-v3"
+const RoutingVersion = "reviewer-handback-v4"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -101,9 +101,9 @@ func Rule(r Request) (string, string, float64) {
 			return "low", "cooperation_" + r.CooperationFollowup, 1
 		}
 	}
-	// Pending reviewer work stays under coordination across tool rounds. This
-	// recommendation alone cannot transfer prior signatures to a new model.
-	if coordinator && r.PendingHandback {
+	// The hand-back frame itself needs coordination regardless of hook order.
+	// Pending reviewer work can extend this recommendation into later rounds.
+	if coordinator && (r.ReviewerHandback != "" || r.PendingHandback) {
 		return "high", "reviewer_handback_coordination", 1
 	}
 	if coordinator && r.CooperationDelegated {

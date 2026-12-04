@@ -483,6 +483,39 @@ func sendHandbackTurn(t *testing.T, g *Gateway, s *Store, prompt, body string) R
 	return Record{}
 }
 
+func TestHandbackFrameRoutesAsCoordinationAcrossHookOrder(t *testing.T) {
+	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"整理注释"},{"role":"assistant","content":"等待子代理"},{"role":"user","content":%q}]}`, CoordinatorModel, pendingFixtureFrame)
+	for _, tc := range []struct {
+		role, model, report string
+	}{
+		{"executor", ExecutorModel, `{"status":"completed"}`},
+		{"reviewer", ReviewerModel, `{"status":"passed"}`},
+	} {
+		for _, stopPrompt := range []string{"task", "child"} {
+			for _, order := range []string{"frame-first", "stop-first"} {
+				t.Run(tc.role+"/"+stopPrompt+"/"+order, func(t *testing.T) {
+					g, s, _ := lookupFixture(t)
+					g.Config.Classifier.Enabled = false
+					coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200)
+					coopHook(t, g, "session", "task", "r", tc.role, "SubagentStart", "")
+					coopSend(t, g, coopRequest(tc.model, "处理", "r"), 200)
+					stop := func() { coopHook(t, g, "session", stopPrompt, "r", tc.role, "SubagentStop", tc.report) }
+					if order == "stop-first" {
+						stop()
+					}
+					rec := sendHandbackTurn(t, g, s, "child", body)
+					if order == "frame-first" {
+						stop()
+					}
+					if rec.Decision.Recommended != "high" || rec.Actual != "high" {
+						t.Fatalf("hand-back recommended %s, dispatched %s, reasons %v", rec.Decision.Recommended, rec.Actual, rec.Decision.Reasons)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestPendingCoordinationAcrossToolRounds(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		g, s, _ := lookupFixture(t)
