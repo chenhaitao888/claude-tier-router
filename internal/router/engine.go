@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "executor-receipt-v2"
+const RoutingVersion = "reviewer-handback-v2"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -92,6 +92,11 @@ func (e *Engine) Acquire(key string) (*branch, func()) {
 	return b, func() { b.mu.Unlock(); e.mu.Lock(); b.refs--; b.Last = time.Now(); e.mu.Unlock() }
 }
 func Rule(r Request) (string, string, float64) {
+	// Pending reviewer work stays under coordination across tool rounds. This
+	// recommendation alone cannot transfer prior signatures to a new model.
+	if r.CooperationRole == "coordinator" && (r.PendingHandback || r.ReviewerHandback != "") {
+		return "high", "reviewer_handback_coordination", 1
+	}
 	if r.CooperationRole == "coordinator" && r.CooperationDelegated {
 		if !r.ComplexContent && r.ToolFailureCount() == 0 {
 			switch r.CooperationFollowup {
@@ -99,12 +104,6 @@ func Rule(r Request) (string, string, float64) {
 				return "low", "cooperation_" + r.CooperationFollowup, 1
 			}
 		}
-		return "high", "cooperation_coordination", 1
-	}
-	// A worker's hand-back is coordination even before its owner is verified
-	// (it can arrive before the Stop hook). Its report is not routing text, so
-	// the earlier question's wording must not decide this turn.
-	if r.CooperationRole == "coordinator" && r.ReviewerHandback != "" {
 		return "high", "cooperation_coordination", 1
 	}
 	return directRule(r)
@@ -350,6 +349,18 @@ func historyOverrideReason(c Config, r Request) string {
 	tier, reason, _ := Rule(r)
 	// An independent review alone cannot change the model of its signed parent.
 	// Explicit capability or complexity upgrades still follow the direct rule.
+	if reason == "reviewer_handback_coordination" || (reason == "cooperation_coordination" && r.VerifiedHandback) {
+		if r.ExecutorReturned {
+			return "cooperation_coordination" + suffix
+		}
+		// Only independent evidence on this turn can override the lock. Text
+		// retained from before a hand-back is not a fresh complexity signal.
+		r.Text = ""
+		if isNewQuestionText(r.CurrentUserText) {
+			r.Text = r.CurrentUserText
+		}
+		tier, reason, _ = directRule(r)
+	}
 	if r.KeepLowReviewHistory && reason == "cooperation_coordination" {
 		tier, reason, _ = directRule(r)
 	}

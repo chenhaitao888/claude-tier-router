@@ -55,6 +55,8 @@ type Request struct {
 	ReminderBlocks    int
 	ContinuationCalls []string
 	ReviewerHandback  string
+	PendingHandback   bool
+	VerifiedHandback  bool
 	ProtectionReasons []string
 	CacheShape        map[string]string
 	NonPromptBytes    int

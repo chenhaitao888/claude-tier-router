@@ -103,6 +103,8 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS task_labels(session TEXT NOT NULL, prompt TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session,prompt));
  CREATE TABLE IF NOT EXISTS cooperation_runs(session TEXT NOT NULL, prompt TEXT NOT NULL, agent TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session,prompt,agent));
  CREATE INDEX IF NOT EXISTS records_task ON records(session,prompt);
+ CREATE INDEX IF NOT EXISTS records_reviewer_frame ON records(session,json_extract(payload,'$.reviewer_handback_agent_id'),prompt)
+   WHERE kind='inference' AND json_extract(payload,'$.reviewer_handback_agent_id') IS NOT NULL;
  CREATE INDEX IF NOT EXISTS cooperation_runs_agent ON cooperation_runs(session,agent);
  CREATE TABLE IF NOT EXISTS cooperation_batches(session TEXT NOT NULL, prompt TEXT NOT NULL, tool TEXT NOT NULL, first_digest TEXT NOT NULL,
    signal_request TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'probe', continued INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt,tool));
@@ -154,10 +156,13 @@ func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close())
 func (s *Store) Save(r Record) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if r.Kind == "inference" && r.Agent != "" && r.Cooperation != nil && r.Cooperation.Role == "reviewer" && r.Actual == "high" && r.HTTPStatus == 200 {
-		return s.saveReviewerResult(ctx, r)
+	if err := saveRecord(ctx, s.db, r); err != nil {
+		return err
 	}
-	return saveRecord(ctx, s.db, r)
+	if r.Kind == "inference" && r.Agent != "" && r.Cooperation != nil && r.Cooperation.Role == "reviewer" && r.Actual == "high" && r.HTTPStatus != 0 {
+		s.retryReviewerHandback(r.Session, r.Agent)
+	}
+	return nil
 }
 
 func saveRecord(ctx context.Context, db interface {

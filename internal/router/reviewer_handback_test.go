@@ -462,3 +462,153 @@ func TestHandbackAttributionFailureKeepsReviewerRecord(t *testing.T) {
 		t.Fatal("reviewer usage record lost", rows, err)
 	}
 }
+
+const pendingFixtureFrame = reviewerHandbackPrefix + "r\">\n[Subagent hand-back] Result:\n  synthetic report\n</agent-message>"
+
+func sendHandbackTurn(t *testing.T, g *Gateway, s *Store, prompt, body string) Record {
+	t.Helper()
+	req := request(body)
+	req.Header.Set("x-claude-code-prompt-id", prompt)
+	id := coopSend(t, g, req, 200).Header().Get("X-Router-Request-Id")
+	rows, err := s.TaskRecords("session", prompt, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.ID == id {
+			return r
+		}
+	}
+	t.Fatal("missing inference", id)
+	return Record{}
+}
+
+func TestPendingCoordinationAcrossToolRounds(t *testing.T) {
+	for _, signed := range []bool{false, true} {
+		g, s, _ := lookupFixture(t)
+		coopSend(t, g, coopRequest(CoordinatorModel, "整理注释", ""), 200)
+		coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+		coopSend(t, g, coopRequest(ReviewerModel, "复核", "r"), 200)
+		assistant := `"等待复核"`
+		want := "high"
+		if signed {
+			assistant = `[{"type":"thinking","thinking":"fixture","signature":"flash-signature"},{"type":"text","text":"等待复核"}]`
+			want = "low"
+		}
+		base := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"整理注释"},{"role":"assistant","content":%s},{"role":"user","content":%q}`, CoordinatorModel, assistant, pendingFixtureFrame)
+		const toolRound = `,{"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"read","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"read","content":"done"}]}]}`
+		for _, tail := range []string{`]}`, toolRound} {
+			r := sendHandbackTurn(t, g, s, "child", base+tail)
+			if r.Decision.Recommended != "high" || r.Actual != want {
+				t.Fatal(signed, r.Decision, r.Actual)
+			}
+		}
+		if signed {
+			auto := sendHandbackTurn(t, g, s, "child", base+`,{"role":"assistant","content":"done"},{"role":"user","content":"Stop hook feedback: 分析并发架构"}]}`)
+			if auto.Actual != "low" {
+				t.Fatal("automatic feedback released signed history", auto.Decision)
+			}
+		}
+		coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+		r := sendHandbackTurn(t, g, s, "child", base+toolRound)
+		if r.Actual != want || r.Cooperation.Followup != "changes_required" {
+			t.Fatal("verified review changed compatible path", r)
+		}
+		if signed {
+			fresh := sendHandbackTurn(t, g, s, "child", base+`,{"role":"assistant","content":"done"},{"role":"user","content":"分析并发架构"}]}`)
+			if fresh.Actual != "high" {
+				t.Fatal("explicit new complexity lost", fresh.Decision)
+			}
+		}
+	}
+}
+
+func TestCompetingHandbacksWaitInEitherOrder(t *testing.T) {
+	// Include complete evidence all at once, as well as a missing frame or
+	// Stop: already-observed rivals cannot be decided by packet arrival order.
+	for _, order := range []string{"aAbBf", "bBaAf", "fabAB", "fabBA", "fABab", "fBAba"} {
+		t.Run(order, func(t *testing.T) {
+			g, s, _ := lookupFixture(t)
+			coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+			coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+			w := Record{ID: "review", Kind: "inference", Class: "subagent", Session: "session", Prompt: "task", Agent: "r", Actual: "high", Started: time.Now(), Cooperation: &CooperationTrace{Role: "reviewer"}}
+			if err := s.Save(w); err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range order {
+				switch event {
+				case 'a', 'b':
+					r := coopRequest(CoordinatorModel, pendingFixtureFrame, "")
+					r.Header.Set("x-claude-code-prompt-id", string(event))
+					coopSend(t, g, r, 200)
+				case 'A':
+					coopHook(t, g, "session", "a", "r", "reviewer", "SubagentStop", `{"status":"passed"}`)
+				case 'B':
+					coopHook(t, g, "session", "b", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+				case 'f':
+					w.HTTPStatus = 200
+					w.Complete = true
+					if err := s.Save(w); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, p := range []string{"a", "b"} {
+				root, err := s.existingTaskPrompt("session", p)
+				if err != nil || root != p {
+					t.Fatal("conflicting child merged", p, root, err)
+				}
+			}
+			run, err := s.cooperationRun("session", "task", "r")
+			if err != nil || run == nil || run.Status != "running" || run.ChangesRequired != 0 {
+				t.Fatal(run, err)
+			}
+		})
+	}
+}
+
+func TestAttributionOutagePreservesInferenceAndStopAndRetries(t *testing.T) {
+	g, s, _ := lookupFixture(t)
+	coopSend(t, g, coopRequest(CoordinatorModel, "原问题", ""), 200)
+	coopHook(t, g, "session", "task", "r", "reviewer", "SubagentStart", "")
+	coopSend(t, g, coopRequest(ReviewerModel, "复核", "r"), 200)
+	if _, err := s.db.Exec("ALTER TABLE reviewer_handbacks RENAME TO unavailable_handbacks"); err != nil {
+		t.Fatal(err)
+	}
+	r := sendHandbackTurn(t, g, s, "child", fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":%q}]}`, CoordinatorModel, pendingFixtureFrame))
+	if !r.Complete || r.HTTPStatus != 200 || r.Actual != "high" {
+		t.Fatal("primary inference not saved", r)
+	}
+	stop := func() {
+		coopHook(t, g, "session", "child", "r", "reviewer", "SubagentStop", `{"status":"changes_required"}`)
+	}
+	stop()
+	child, err := s.cooperationRun("session", "child", "r")
+	if err != nil || child == nil || child.ChangesRequired != 1 {
+		t.Fatal(child, err)
+	}
+	if _, err = s.db.Exec("ALTER TABLE unavailable_handbacks RENAME TO reviewer_handbacks"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail a merge after its first writes. Retrying the same terminal event
+	// must retain its original timestamp and apply the verdict exactly once.
+	if _, err = s.db.Exec("CREATE TRIGGER fail_merge BEFORE INSERT ON task_continuations BEGIN SELECT RAISE(ABORT,'fixture'); END"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if root, err := s.existingTaskPrompt("session", "child"); err != nil || root != "child" {
+		t.Fatal(root, err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER fail_merge"); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	stop()
+	if root, err := s.existingTaskPrompt("session", "child"); err != nil || root != "task" {
+		t.Fatal(root, err)
+	}
+	runs, err := s.cooperationRuns()
+	if err != nil || len(runs) != 1 || runs[0].Status != "changes_required" || runs[0].ChangesRequired != 1 || !runs[0].Updated.Equal(child.Updated) {
+		t.Fatal(runs, err)
+	}
+}

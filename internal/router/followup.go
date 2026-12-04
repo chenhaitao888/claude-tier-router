@@ -3,6 +3,7 @@ package router
 import (
 	"database/sql"
 	"encoding/json"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -98,32 +99,52 @@ func reportReadiness(status, message string) (ready, wholeTask bool) {
 }
 
 func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
-	// One snapshot includes hooks AND workers seen only in the request ledger.
-	// A missing Stop hook or an unfinished sibling cannot enable cheap delivery.
-	// An unverified hand-back's Stop stays visible here: it is still evidence of
-	// delegation, and its empty tool_use_id holds delivery until it is verified.
-	rows, err := s.db.Query(`WITH RECURSIVE scope(prompt) AS (
-        SELECT ?2 UNION SELECT h.owner_prompt FROM reviewer_handbacks h JOIN scope ON h.prompt=scope.prompt
-        WHERE h.session=?1 AND h.owner_prompt<>''
-    ), workers(prompt,agent) AS (
-        SELECT prompt,agent FROM cooperation_runs WHERE session=?1 AND prompt IN scope
-        UNION SELECT prompt,json_extract(payload,'$.agent_id') FROM records
-         WHERE session=?1 AND prompt IN scope AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer'))
-        SELECT r.payload FROM workers LEFT JOIN cooperation_runs r
-          ON r.session=?1 AND r.prompt=workers.prompt AND r.agent=workers.agent ORDER BY workers.prompt,workers.agent`, rec.Session, rec.Prompt)
+	// Read the hand-back marker, its verified scope and all workers in one
+	// snapshot. The first main record remains authoritative even before Stop.
+	const localScope = "SELECT ?2"
+	const ownerScope = localScope + ` UNION SELECT h.owner_prompt FROM reviewer_handbacks h JOIN scope ON h.prompt=scope.prompt
+		WHERE h.session=?1 AND h.owner_prompt<>''`
+	queryWorkers := func(scope string) (*sql.Rows, error) {
+		return s.db.Query(`WITH RECURSIVE scope(prompt) AS (`+scope+`),
+		state(has_frame,verified) AS (SELECT
+			COALESCE((SELECT json_extract(payload,'$.reviewer_handback_agent_id') FROM records
+			 WHERE session=?1 AND prompt=?2 AND kind='inference' AND
+			 COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1),'')<>'',EXISTS(SELECT 1 FROM scope WHERE prompt<>?2)),
+		sources(prompt,agent,dispatched) AS (
+			SELECT prompt,agent,0 FROM cooperation_runs WHERE session=?1 AND prompt IN scope
+			UNION ALL SELECT prompt,json_extract(payload,'$.agent_id'),json_extract(payload,'$.actual_tier') IN ('high','low')
+			FROM records WHERE session=?1 AND prompt IN scope AND kind='inference'
+			AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer')
+		), workers AS (SELECT prompt,agent,MAX(dispatched) dispatched FROM sources GROUP BY prompt,agent)
+		SELECT state.has_frame,state.verified,workers.agent,COALESCE(workers.dispatched,0),r.payload FROM state LEFT JOIN workers ON 1
+		LEFT JOIN cooperation_runs r ON r.session=?1 AND r.prompt=workers.prompt AND r.agent=workers.agent
+		ORDER BY workers.prompt,workers.agent`, rec.Session, rec.Prompt)
+	}
+	rows, err := queryWorkers(ownerScope)
 	if err != nil {
-		return err
+		// Optional attribution can be unavailable while the main ledger is healthy.
+		log.Printf("reviewer hand-back scope unavailable: %v", err)
+		rows, err = queryWorkers(localScope)
+		if err != nil {
+			return err
+		}
 	}
 	defer rows.Close()
 	byCall := make(map[string]CooperationRun)
 	var hold, issue string
 	var lastIssue time.Time
 	for rows.Next() {
-		req.CooperationDelegated = true
-		var raw sql.NullString
-		if err = rows.Scan(&raw); err != nil {
+		var raw, agent sql.NullString
+		var frame, verified, dispatched bool
+		if err = rows.Scan(&frame, &verified, &agent, &dispatched, &raw); err != nil {
 			return err
 		}
+		req.VerifiedHandback = verified
+		req.PendingHandback = req.PendingHandback || (frame && !verified)
+		if !agent.Valid {
+			continue
+		}
+		req.CooperationDelegated = true
 		if !raw.Valid {
 			hold = "missing_report"
 			continue
@@ -131,6 +152,9 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 		var run CooperationRun
 		if err = json.Unmarshal([]byte(raw.String), &run); err != nil {
 			return err
+		}
+		if run.StopWithoutStart && run.ToolUseID == "" && !dispatched {
+			req.PendingHandback = true
 		}
 		var problem string
 		switch {

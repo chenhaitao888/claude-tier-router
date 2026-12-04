@@ -438,7 +438,7 @@ for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev
  $(kind+'-next').onclick=()=>{paging[kind].page=Math.min(paging[kind].total_pages,paging[kind].page+1);change()};renderPager(kind);
 }
 
-const cooperationReasons={cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
+const cooperationReasons={reviewer_handback_coordination:'复核回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
 function renderUsage(){
  const scope=summaryData?.usage_scopes?.[$('usage-scope').value];if(!scope)return;
  $('usage-rows').replaceChildren();

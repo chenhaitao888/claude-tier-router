@@ -168,6 +168,18 @@ func cooperationOutcome(role, message string) string {
 }
 
 func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
+	if err := s.writeCooperationEvent(next, event); err != nil {
+		return err
+	}
+	// Redelivery is also an opportunity to finish a deferred join, even when
+	// the lifecycle row already has this exact terminal state.
+	if next.Role == "reviewer" && event == "SubagentStop" {
+		s.retryReviewerHandback(next.Session, next.Agent)
+	}
+	return nil
+}
+
+func (s *Store) writeCooperationEvent(next CooperationRun, event string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -208,11 +220,16 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 		// A Stop already consumed by a verified handback is idempotent.
 		// A subsequently started run under this prompt has its own row above.
 		var linked bool
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM reviewer_handbacks WHERE session=? AND prompt=? AND agent=? AND owner_prompt<>'')`,
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_continuations c WHERE c.session=?1 AND c.prompt=?2
+			AND ?3=(SELECT json_extract(payload,'$.reviewer_handback_agent_id') FROM records
+				WHERE session=?1 AND prompt=?2 AND kind='inference' AND
+				COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1))`,
 			next.Session, next.Prompt, next.Agent).Scan(&linked)
-		if err != nil || linked {
-			return err
+		if err == nil && linked {
+			return nil
 		}
+		// Only a verified reviewer join can alias a first main frame for
+		// this agent. If the proof is unreadable, preserve the Stop.
 		run.StopWithoutStart = true
 	}
 	if event == "SubagentStop" {
@@ -230,11 +247,6 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 	_, err = tx.Exec("INSERT INTO cooperation_runs VALUES(?,?,?,?) ON CONFLICT(session,prompt,agent) DO UPDATE SET payload=excluded.payload", run.Session, run.Prompt, run.Agent, string(data))
 	if err != nil {
 		return err
-	}
-	if reviewerStop && run.StopWithoutStart {
-		if err = reconcileHandbackSafely(tx, next.Session, next.Agent); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
