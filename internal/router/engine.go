@@ -64,13 +64,17 @@ type Engine struct {
 func NewEngine() *Engine { return &Engine{branches: map[string]*branch{}} }
 func (e *Engine) Acquire(key string) (*branch, func()) {
 	e.mu.Lock()
-	if len(e.branches) >= 2048 {
+	// Evict only to make room for a new branch, never the one being acquired.
+	// One-shot auxiliary branches (keyed per prompt) go first: losing another
+	// branch loses its model origin, and its next request fails as unknown.
+	if _, ok := e.branches[key]; !ok && len(e.branches) >= 2048 {
 		var oldest string
 		var at time.Time
+		oldestAux := false
 		for k, b := range e.branches {
-			if b.refs == 0 && (oldest == "" || b.Last.Before(at)) {
-				oldest = k
-				at = b.Last
+			aux := strings.Count(k, "\x00") > 2
+			if b.refs == 0 && (oldest == "" || (aux && !oldestAux) || (aux == oldestAux && b.Last.Before(at))) {
+				oldest, at, oldestAux = k, b.Last, aux
 			}
 		}
 		if oldest != "" {

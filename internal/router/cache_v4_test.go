@@ -138,3 +138,30 @@ func TestLocalWireCapture(t *testing.T) {
 	}
 	t.Logf("wire requests=%d warm predictions=%d (synthetic usage; no provider calls)", len(rows), checks)
 }
+
+// A long history must not push the shared tools and system prefix out of the
+// bounded evidence, or a compacted request is predicted cold.
+func TestLongHistoryKeepsSharedPrefixEvidence(t *testing.T) {
+	c := testConfig()
+	b := &branch{Cache: map[string][]cacheEntry{}}
+	now := time.Now()
+	messages := make([]string, 0, 301)
+	for i := range 300 {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		messages = append(messages, `{"role":"`+role+`","content":"turn `+strings.Repeat("x", i%7)+`"}`)
+	}
+	messages = append(messages, `{"role":"user","content":[{"type":"text","text":"continue","cache_control":{"type":"ephemeral"}}]}`)
+	head := `{"model":"auto","max_tokens":100,"tools":[{"name":"Read","input_schema":{"type":"object"}}],"system":[{"type":"text","text":"stable system","cache_control":{"type":"ephemeral"}}],"messages":[`
+	long := parseTestRequest(t, head+strings.Join(messages, ",")+`]}`)
+	Observe(b, long, c.High, "high", countedUsage(2, 0, int64(long.CacheableTokens), 10), now, true)
+	if len(b.Cache["high"]) > 256 {
+		t.Fatal("evidence must stay bounded", len(b.Cache["high"]))
+	}
+	compacted := parseTestRequest(t, head+`{"role":"user","content":[{"type":"text","text":"summary of earlier work","cache_control":{"type":"ephemeral"}}]}]}`)
+	if n, d := predictCache(compacted, c.High, b.Cache["high"], b.Shapes["high"], now); n == 0 {
+		t.Fatalf("shared tools and system prefix was evicted: %+v", d)
+	}
+}

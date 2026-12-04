@@ -200,3 +200,29 @@ func TestCacheFingerprintSurvivesMovingBreakpoint(t *testing.T) {
 		t.Fatal("content change reused prefix")
 	}
 }
+
+func TestFullBranchTableKeepsTheAcquiredBranchAndEvictsAuxiliaryFirst(t *testing.T) {
+	e := NewEngine()
+	old := time.Now().Add(-time.Hour)
+	for i := range 2048 {
+		key := "session\x00\x00main" + string(rune('a'+i%26)) + strings.Repeat("x", i/26)
+		e.branches[key] = &branch{Current: "low", Last: old.Add(time.Duration(i) * time.Second)}
+	}
+	e.branches["s\x00\x00main"] = &branch{Current: "low", Last: old.Add(-time.Hour)}
+	delete(e.branches, "session\x00\x00maina")
+	b, release := e.Acquire("s\x00\x00main")
+	if b.Current != "low" || len(e.branches) != 2048 {
+		t.Fatal("acquiring a full table evicted the requested branch", b.Current, len(e.branches))
+	}
+	release()
+	e.branches["s\x00\x00auxiliary\x00prompt"] = &branch{Current: "high", Last: time.Now()}
+	delete(e.branches, "session\x00\x00mainb")
+	_, release = e.Acquire("new\x00\x00main")
+	release()
+	if _, ok := e.branches["s\x00\x00auxiliary\x00prompt"]; ok {
+		t.Fatal("a one-shot auxiliary branch should be evicted before a session's origin")
+	}
+	if _, ok := e.branches["s\x00\x00main"]; !ok {
+		t.Fatal("the oldest session branch was evicted while an auxiliary one remained")
+	}
+}

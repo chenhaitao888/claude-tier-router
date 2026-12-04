@@ -59,9 +59,15 @@ func (r *Request) buildPrefixes() {
 	}
 	var tools []any
 	json.Unmarshal(r.Fields["tools"], &tools)
+	sectionEnd := func() {
+		if n := len(r.Prefixes) - 1; n >= 0 && (len(r.SectionEnds) == 0 || r.SectionEnds[len(r.SectionEnds)-1] != n) {
+			r.SectionEnds = append(r.SectionEnds, n)
+		}
+	}
 	for _, tool := range tools {
 		add("tools", "", tool)
 	}
+	sectionEnd()
 	blocks := func(section, role string, raw json.RawMessage) {
 		var value any
 		if json.Unmarshal(raw, &value) != nil {
@@ -77,6 +83,7 @@ func (r *Request) buildPrefixes() {
 		}
 	}
 	blocks("system", "", r.Fields["system"])
+	sectionEnd()
 	for _, msg := range r.Messages {
 		blocks("messages", msg.Role, msg.Content)
 	}
@@ -248,25 +255,38 @@ func Observe(b *branch, r Request, p Provider, tier string, u Usage, at time.Tim
 		return "coverage_unavailable"
 	}
 	entries := b.Cache[tier]
-	for i := 0; i <= last; i++ {
+	// A refreshed entry moves to the end, so trimming the front drops the least
+	// recently observed. Section ends, breakpoints and the full prefix go last:
+	// in a history longer than the cap they survive, so a compacted request can
+	// still match the shared tools and system prefix.
+	anchors := map[int]bool{last: true}
+	for _, i := range r.SectionEnds {
+		anchors[i] = true
+	}
+	for i, marked := range r.CacheBreakpoints {
+		anchors[i] = marked || anchors[i]
+	}
+	refresh := func(i int) {
 		// A changed tail may leave only a shorter cached block reusable. Usage
 		// doesn't give per-block counts, so allocate observed coverage by size.
-		tokens := n * r.PrefixTokens[i] / r.PrefixTokens[last]
-		entry := cacheEntry{r.Prefixes[i], tokens, at}
-		found := false
+		entry := cacheEntry{r.Prefixes[i], n * r.PrefixTokens[i] / r.PrefixTokens[last], at}
 		for j := range entries {
 			if entries[j].Prefix == entry.Prefix {
-				entries[j] = entry
-				found = true
+				entries = append(entries[:j], entries[j+1:]...)
 				break
 			}
 		}
-		if !found {
-			entries = append(entries, entry)
-			if len(entries) > 256 {
-				entries = entries[len(entries)-256:]
+		entries = append(entries, entry)
+	}
+	for _, anchored := range []bool{false, true} {
+		for i := 0; i <= last; i++ {
+			if anchors[i] == anchored {
+				refresh(i)
 			}
 		}
+	}
+	if len(entries) > 256 {
+		entries = entries[len(entries)-256:]
 	}
 	b.Cache[tier] = entries
 	return "evidence_updated"

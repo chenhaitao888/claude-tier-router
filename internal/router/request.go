@@ -42,6 +42,7 @@ type Request struct {
 	Prefixes          []string
 	PrefixTokens      []int
 	CacheBreakpoints  []bool
+	SectionEnds       []int // last prefix index of the tools and system sections
 	CacheableTokens   int
 	TaskExtraction    string
 	ReminderBlocks    int
