@@ -308,3 +308,84 @@ func TestCompactionUsesOwningBranch(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+// An ordinary subagent's compaction continues that subagent's branch.
+func TestSubagentCompactionUsesItsOwnBranch(t *testing.T) {
+	g, s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, goodStream)
+	})
+	g.Config.Mode = "auto"
+	g.Config.Policy.AllowTextSwitch = false
+	first := request(strings.Replace(sample, "explain this function", "architecture", 1))
+	first.Header.Set("x-claude-code-agent-id", "explorer")
+	first.Header.Set("x-claude-code-request-class", "subagent")
+	coopSend(t, g, first, 200)
+	body := `{"model":"router-auto","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"architecture"},{"role":"assistant","content":[{"type":"thinking","thinking":"opaque"},{"type":"text","text":"answer"}]},{"role":"user","content":"summarize"}]}`
+	req := request(body)
+	req.Header.Set("x-claude-code-agent-id", "explorer")
+	req.Header.Set("x-claude-code-request-class", "compaction")
+	coopSend(t, g, req, 200)
+	rows, _ := s.Records(10)
+	if len(rows) != 2 || rows[0].Actual != "high" || rows[0].Class != "compaction" {
+		t.Fatal(rows)
+	}
+}
+
+func TestRouterErrorsTellClaudeCodeWhetherToRetry(t *testing.T) {
+	g, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, goodStream)
+	})
+	g.Config.Mode = "auto"
+	g.Config.Policy.AllowTextSwitch = false
+	history := `{"model":"router-auto","max_tokens":100,"stream":true,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"answer"},{"role":"user","content":"next"}]}`
+	conflict := coopSend(t, g, request(history), 409)
+	if conflict.Header().Get("x-should-retry") != "false" {
+		t.Fatal("a history-origin conflict cannot succeed on retry", conflict.Header())
+	}
+	notImplemented := coopSend(t, g, httptest.NewRequest("POST", "http://localhost/v1/messages/count_tokens", strings.NewReader("{}")), 501)
+	if notImplemented.Header().Get("x-should-retry") != "false" {
+		t.Fatal("unsupported endpoint must not be retried")
+	}
+	g.Config.Mode = "high"
+	g.Config.High.ContextTokens = 50
+	tooLong := coopSend(t, g, request(sample), 400)
+	if tooLong.Header().Get("x-should-retry") != "" {
+		t.Fatal("keep the validated compaction signal unchanged", tooLong.Header())
+	}
+	g.Config.High.ContextTokens = 200000
+	g.Config.High.BaseURL = "http://127.0.0.1:1"
+	unreachable := coopSend(t, g, request(sample), 502)
+	if unreachable.Header().Get("x-should-retry") != "" {
+		t.Fatal("a transport failure may succeed on retry", unreachable.Header())
+	}
+	// Non-streaming responses send headers only after generation finishes.
+	if NewGateway(g.Config, nil).Client.Transport.(*http.Transport).ResponseHeaderTimeout != 0 {
+		t.Fatal("upstream header timeout would cut off long non-streaming requests")
+	}
+}
+
+func TestClientInterruptIsNotAProviderFailure(t *testing.T) {
+	started := make(chan struct{})
+	g, s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, strings.SplitAfter(goodStream, "\n\n")[0])
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.ServeHTTP(httptest.NewRecorder(), request(sample).WithContext(ctx))
+	}()
+	<-started
+	cancel()
+	<-done
+	rows, err := s.Records(1)
+	if err != nil || len(rows) != 1 || rows[0].Error != "client_canceled" || rows[0].Complete {
+		t.Fatal("interruption recorded as a provider failure", rows, err)
+	}
+}

@@ -28,7 +28,7 @@ type Gateway struct {
 
 func NewGateway(c Config, s *Store) *Gateway {
 	return &Gateway{jev: newJevObserver(c.Jev.Enabled), Config: c, RunID: newID(), StartedAt: time.Now().UTC(), Store: s, Engine: NewEngine(), Logger: log.Default(),
-		Client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 60 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		Client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func newID() string {
 	var b [16]byte
@@ -38,8 +38,18 @@ func newID() string {
 	return hex.EncodeToString(b[:])
 }
 func (g *Gateway) logError(message string) { g.Logger.Print(message) }
+
+// Claude Code retries 409 and 5xx with backoff. Router-generated errors are
+// deterministic, except a failed upstream transport (502) or ledger (503).
+// Other 4xx, including the 400 that triggers compaction, are never retried.
+func noRetry(w http.ResponseWriter, status int) {
+	if status == http.StatusConflict || (status >= 500 && status != http.StatusBadGateway && status != http.StatusServiceUnavailable) {
+		w.Header().Set("x-should-retry", "false")
+	}
+}
 func errorJSON(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
+	noRetry(w, status)
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
 }
@@ -208,9 +218,11 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		return
 	}
 	routingClass := class
+	// Compaction continues its owner's branch: the main session, or any subagent
+	// (cooperative worker or ordinary) identified by its agent ID.
 	if routingClass == "compaction" {
 		routingClass = "main"
-		if rec.Cooperation != nil && rec.Cooperation.Role != "coordinator" {
+		if agent != "" {
 			routingClass = "subagent"
 		}
 	}
@@ -313,6 +325,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		rec.CostStatus = "not_dispatched"
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Router-Request-Id", id)
+		noRetry(w, status)
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}, "router_error": rec.Error, "context_budget": rec.Decision.ContextBudget})
 		return
@@ -339,6 +352,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	resp, err := g.upstream(ctx, p, "/v1/messages", httpReq.URL.RawQuery, outgoing, httpReq.Header)
 	if err != nil {
 		rec.Error = "upstream_transport_error"
+		if httpReq.Context().Err() != nil {
+			rec.Error = "client_canceled" // the user interrupted, not a provider failure
+		}
 		rec.HTTPStatus = 502
 		errorJSON(w, 502, rec.Error)
 		return
@@ -402,6 +418,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		if readErr != nil {
 			if readErr != io.EOF {
 				rec.Error = "upstream_read_error"
+				if httpReq.Context().Err() != nil {
+					rec.Error = "client_canceled"
+				}
 				readOK = false
 			}
 			break
