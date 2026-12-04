@@ -389,3 +389,31 @@ func TestClientInterruptIsNotAProviderFailure(t *testing.T) {
 		t.Fatal("interruption recorded as a provider failure", rows, err)
 	}
 }
+
+func TestResponseHeaderTimeoutOnlyAffectsStreams(t *testing.T) {
+	release := make(chan struct{})
+	g, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawQuery, "delayed") {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"type":"message","model":"test-opus","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	})
+	tr := g.streamClient.Transport.(*http.Transport)
+	if tr.ResponseHeaderTimeout != time.Minute {
+		t.Fatal(tr.ResponseHeaderTimeout)
+	}
+	tr.ResponseHeaderTimeout = 25 * time.Millisecond
+	slow := request(sample)
+	slow.URL.RawQuery = "delayed"
+	coopSend(t, g, slow, 502)
+	timer := time.AfterFunc(100*time.Millisecond, func() { close(release) })
+	defer timer.Stop()
+	normal := request(strings.Replace(sample, `"stream":true`, `"stream":false`, 1))
+	normal.URL.RawQuery = "delayed"
+	coopSend(t, g, normal, 200)
+}

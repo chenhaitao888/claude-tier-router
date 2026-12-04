@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -53,15 +54,31 @@ type CacheConfig struct {
 	TTLSeconds int    `json:"ttl_seconds"`
 }
 type Provider struct {
-	BaseURL       string      `json:"base_url"`
-	Model         string      `json:"model"`
-	APIKey        string      `json:"api_key,omitempty"`
-	APIKeyEnv     string      `json:"api_key_env,omitempty"`
-	Auth          string      `json:"auth"`
-	ContextTokens int         `json:"context_tokens"`
-	Cache         CacheConfig `json:"cache"`
-	Prices        *Prices     `json:"prices"`
+	BaseURL         string      `json:"base_url"`
+	Model           string      `json:"model"`
+	APIKey          string      `json:"api_key,omitempty"`
+	APIKeyEnv       string      `json:"api_key_env,omitempty"`
+	Auth            string      `json:"auth"`
+	ContextTokens   int         `json:"context_tokens"`
+	ImageResolution string      `json:"image_resolution,omitempty"`
+	Cache           CacheConfig `json:"cache"`
+	Prices          *Prices     `json:"prices"`
 }
+
+// Only unambiguous Anthropic IDs are inferred. Private aliases can select
+// their upstream's tier explicitly; otherwise budget for high resolution.
+var standardClaudeVision = regexp.MustCompile(`^claude-([1-3]([-.].*)?|(opus|sonnet|haiku)-4([-.][0-6])?(-[0-9]{8}|-latest)?)$`)
+
+func (p Provider) imageResolution() string {
+	if p.ImageResolution != "" {
+		return p.ImageResolution
+	}
+	if standardClaudeVision.MatchString(strings.TrimPrefix(strings.ToLower(p.Model), "anthropic/")) {
+		return "standard"
+	}
+	return "high"
+}
+
 type Policy struct {
 	Version               string        `json:"version"`
 	AllowTextSwitch       bool          `json:"allow_text_switch"`
@@ -131,6 +148,9 @@ func LoadConfig(path string) (Config, error) {
 	return c, c.Validate()
 }
 func (c Config) Validate() error {
+	if err := validateDatabasePath(c.Database); err != nil {
+		return err
+	}
 	if c.Cooperation.MaxExecutorRequests < 0 || c.Cooperation.MaxExecutorRequests > 100 {
 		return errors.New("cooperation.max_executor_requests must be between 1 and 100 (or 0 for default 12)")
 	}
@@ -187,6 +207,9 @@ func (c Config) Validate() error {
 		}
 		if strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/messages") {
 			return fmt.Errorf("%s: base_url must not include /messages", name)
+		}
+		if p.ImageResolution != "" && p.ImageResolution != "standard" && p.ImageResolution != "high" {
+			return fmt.Errorf("%s: image_resolution must be standard or high", name)
 		}
 		if p.Model == "" || p.ContextTokens <= 0 {
 			return fmt.Errorf("%s: model and context_tokens required", name)

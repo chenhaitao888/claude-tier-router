@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "locked-question-review-v1"
+const RoutingVersion = "executor-receipt-v2"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -118,7 +118,7 @@ func directRule(r Request) (string, string, float64) {
 	if (r.RequestClass == "" || r.RequestClass == "main" || r.RequestClass == "subagent") && isLookupTask(text) {
 		return "low", "lookup_task_rule", 0.8
 	}
-	if complexWords.MatchString(text) || containsCJKTerm(text, complexCJK) {
+	if complexWords.MatchString(text) || containsCJKTerm(text, complexCJK) || explicitAnalysis.MatchString(text) {
 		return "high", "complexity_rule", 0.85
 	}
 	if len(text) > 0 && utf8.RuneCountInString(text) < 1800 && (simpleWords.MatchString(text) || containsCJKTerm(text, simpleCJK)) {
@@ -131,11 +131,12 @@ func directRule(r Request) (string, string, float64) {
 // "information". Chinese has no word boundaries: a keyword is rejected only
 // inside known compounds, such as 并发送 (and send) or 框架构建 (build a framework).
 var complexWords = regexp.MustCompile(`\b(architectur\w*|deadlock\w*|race conditions?|security|migrations?|distributed)\b`)
+var explicitAnalysis = regexp.MustCompile(`根因分析|(并|再|同时)(分析|排查|诊断)|分析.{0,32}(原因|为何|瓶颈|影响|延迟)|排查.{0,32}(原因|瓶颈|超时)|\b(diagnose|analyze|analyse)\b.{0,40}\b(cause|latency|bottleneck|impact)\b`)
 var simpleWords = regexp.MustCompile(`\b(explain\w*|summari[sz]e\w*|translate\w*|rename\w*|typos?|format\w*)\b`)
 
 type cjkTerm struct{ term, notBefore, notAfter string }
 
-var complexCJK = []cjkTerm{{"跨模块", "", ""}, {"架构", "框", ""}, {"死锁", "", ""}, {"并发", "", "送布起出给表现"},
+var complexCJK = []cjkTerm{{"跨模块", "", ""}, {"架构", "框", ""}, {"死锁", "", ""}, {"并发", "", ""},
 	{"安全漏洞", "", ""}, {"分布式", "", ""}, {"重构", "", ""}, {"又错", "", ""}, {"仍然失败", "", ""}}
 var simpleCJK = []cjkTerm{{"解释", "", "器"}, {"总结", "", ""}, {"翻译", "", ""}, {"重命名", "", ""}, {"拼写", "", ""}, {"格式", "", ""}, {"注释", "", ""}}
 
@@ -147,6 +148,11 @@ func containsCJKTerm(text string, terms []cjkTerm) bool {
 				break
 			}
 			start, end := offset+i, offset+i+len(t.term)
+			// In 高并发/并发表现, 并发 is the subject. In 并发送/并发现 it joins verbs.
+			if t.term == "并发" && !strings.HasSuffix(text[:start], "高") && hasVerbAfterConjunction(text[start:]) {
+				rest, offset = text[end:], end
+				continue
+			}
 			before, _ := utf8.DecodeLastRuneInString(text[:start])
 			after, _ := utf8.DecodeRuneInString(text[end:])
 			if !strings.ContainsRune(t.notBefore, before) && !strings.ContainsRune(t.notAfter, after) {
@@ -157,6 +163,15 @@ func containsCJKTerm(text string, terms []cjkTerm) bool {
 	}
 	return false
 }
+func hasVerbAfterConjunction(text string) bool {
+	for _, phrase := range []string{"并发送", "并发布", "并发起", "并发出", "并发给", "并发表意见", "并发表文章", "并发表声明", "并发表评论", "并发现"} {
+		if strings.HasPrefix(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func Estimate(r Request, p Provider, cached, output int) *float64 {
 	if p.Prices == nil {
 		return nil

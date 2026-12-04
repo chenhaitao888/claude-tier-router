@@ -85,6 +85,8 @@ func newJevObserver(enabled bool) *jevObserver {
 
 // Close stops outstanding observations before the shared ledger is closed.
 func (g *Gateway) Close() {
+	defer g.Client.CloseIdleConnections()
+	defer g.streamClient.CloseIdleConnections()
 	if g.jev == nil {
 		return
 	}

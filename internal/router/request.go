@@ -6,10 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
+
+	_ "golang.org/x/image/webp"
 )
 
 type Request struct {
@@ -17,8 +24,8 @@ type Request struct {
 	RequestClass         string
 	CooperationRole      string
 	CooperationDelegated bool
-	// Any delegated worker for this question other than a reviewer.
-	ExecutorDelegated    bool
+	// An executor receipt matched the current tool-result round.
+	ExecutorReturned     bool
 	KeepLowReviewHistory bool
 	CurrentUserText      string
 	CooperationFollowup  string
@@ -53,18 +60,43 @@ type Request struct {
 	media             mediaEstimate
 }
 
-// Base64 media is billed by content, not by encoded size. Each payload counts
-// as a fixed per-image or per-PDF-page allowance, never more than the byte
-// estimate it replaces. The provider's usage remains authoritative.
+// Anthropic-compatible vision uses 28-pixel patches. Unknown model aliases
+// use the high-resolution budget unless their provider specifies standard.
 const (
-	imageTokenAllowance   = 1600 // Anthropic's downscale ceiling for one image
-	pdfPageTokenAllowance = 4600 // ~3,000 text tokens plus one page image
+	imageTokenAllowance   = 4784
+	pdfPageTokenAllowance = 4600
 )
+
+func imageTokens(data, resolution string) int {
+	edge, limit := 2576, imageTokenAllowance
+	if resolution == "standard" {
+		edge, limit = 1568, 1568
+	}
+	reader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))
+	cfg, _, err := image.DecodeConfig(io.LimitReader(reader, 1<<20))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return limit
+	}
+	long, short := max(cfg.Width, cfg.Height), min(cfg.Width, cfg.Height)
+	// Fit the longest edge while preserving aspect ratio. Rounding up each
+	// patch count also budgets for padding on dimensions not divisible by 28.
+	patches := func(edge int) int {
+		denom := int64(long) * 28
+		shortPatches := (int64(edge)*int64(short) + denom - 1) / denom
+		return ((edge + 27) / 28) * int(shortPatches)
+	}
+	edge = min(edge, long)
+	if patches(edge) > limit {
+		edge = sort.Search(edge, func(i int) bool { return patches(i+1) > limit })
+	}
+	return patches(edge)
+}
 
 var pdfPageObject = regexp.MustCompile(`/Type\s*/Page\b`)
 
 type mediaEstimate struct {
 	bytes, tokens int
+	resolution    string
 	pdfs          map[string]int // replayed history repeats the same payload
 }
 
@@ -95,7 +127,9 @@ func (m *mediaEstimate) add(block map[string]any) {
 	tokens := 0
 	switch block["type"] {
 	case "image":
-		tokens = imageTokenAllowance
+		m.bytes += len(data)
+		m.tokens += imageTokens(data, m.resolution)
+		return
 	case "document":
 		if src["media_type"] == "application/pdf" {
 			tokens = m.pdfTokens(data)
@@ -124,7 +158,11 @@ func (m *mediaEstimate) pdfTokens(data string) int {
 }
 
 func ParseRequest(raw []byte) (Request, error) {
-	r := Request{Raw: raw}
+	return parseRequest(raw, "")
+}
+
+func parseRequest(raw []byte, imageResolution string) (Request, error) {
+	r := Request{Raw: raw, media: mediaEstimate{resolution: imageResolution}}
 	if _, err := ReplaceModel(raw, "validation"); err != nil {
 		return r, err
 	}

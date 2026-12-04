@@ -449,3 +449,48 @@ func TestConcurrentStopIsNotAnActiveSessionError(t *testing.T) {
 		t.Fatal("active sessions must still block a non-forced stop", err)
 	}
 }
+
+func TestEnsureRuntimeReprobesAfterStopListenerDisappears(t *testing.T) {
+	dir := t.TempDir()
+	c := router.Config{Listen: "127.0.0.1:0", Database: filepath.Join(dir, "ledger.db")}
+	cfg, build, err := runtimeIdentity(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &runtimeControl{info: runtimeInfo{Service: "claude-tier-router", Protocol: runtimeProtocol, RunID: "next", Managed: true}, configID: cfg, build: build, stop: make(chan struct{})}
+	replacement := httptest.NewServer(next)
+	defer replacement.Close()
+	statePath, _, _ := runtimeFiles(c)
+	var old *httptest.Server
+	old = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/runtime" {
+			json.NewEncoder(w).Encode(runtimeInfo{Service: "claude-tier-router", Protocol: runtimeProtocol, RunID: "old", Managed: true})
+			return
+		}
+		if r.URL.Path != "/api/runtime/attach" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			return
+		}
+		if err := old.Listener.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := publishRuntime(statePath, runtimeState{Address: replacement.URL, RunID: "next"}); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(409)
+		json.NewEncoder(w).Encode(map[string]string{"error": "configuration_or_binary_changed"})
+	}))
+	old.Start()
+	defer old.Close()
+	if err := publishRuntime(statePath, runtimeState{Address: old.URL, RunID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := ensureRuntime(c, filepath.Join(dir, "unused-config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if lease.Info.RunID != "next" {
+		t.Fatal(lease.Info)
+	}
+}

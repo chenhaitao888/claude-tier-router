@@ -1,8 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -129,5 +132,41 @@ func TestContextBudgetExposesLocalEstimateAndOutputReservation(t *testing.T) {
 		if d.Error != tc.want || d.ContextBudget.EstimatedInput != tc.input || d.ContextBudget.ReservedOutput != tc.output || d.ContextBudget.HighLimit != 1000 {
 			t.Fatal("wrong context diagnosis", d)
 		}
+	}
+}
+
+func TestVisionBudgetUsesPixelDimensionsAndProviderProfile(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1920, 1080))); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	if got := imageTokens(data, ""); got != 2691 {
+		t.Fatalf("unknown provider: %d", got)
+	}
+	if got := imageTokens(data, "standard"); got != 1560 {
+		t.Fatalf("standard provider: %d", got)
+	}
+	if got := imageTokens("broken", "high"); got != 4784 {
+		t.Fatal(got)
+	}
+	var calls atomic.Int64
+	g, _ := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, goodStream)
+	})
+	body := `{"model":"auto","stream":true,"max_tokens":100,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}}]}]}`
+	g.Config.High.ContextTokens = 2400
+	coopSend(t, g, request(body), 400)
+	g.Config.High.Model = "anthropic/claude-opus-4.6"
+	coopSend(t, g, request(body), 200)
+	g.Config.Mode = "low"
+	g.Config.Low.ContextTokens = 2400
+	coopSend(t, g, request(body), 400)
+	g.Config.Low.ImageResolution = "standard"
+	coopSend(t, g, request(body), 200)
+	if calls.Load() != 2 {
+		t.Fatalf("dispatch count %d", calls.Load())
 	}
 }

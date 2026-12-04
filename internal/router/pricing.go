@@ -162,7 +162,11 @@ func (r *Record) EstimateUnpriced(c Config) {
 	if r.Model != p.Model {
 		return
 	}
-	prices, period := p.Prices.At(r.Started)
+	pricedAt := r.PricedAt
+	if pricedAt.IsZero() {
+		pricedAt = r.Started
+	}
+	prices, period := p.Prices.At(pricedAt)
 	amount, status := r.Usage.Cost(Provider{Prices: prices}, true)
 	if amount != nil && status == "usage_calculated" {
 		r.Retrospective = &RetrospectiveCost{Money: Money{*amount, prices.Currency}, PriceVersion: prices.Version, Period: period, Basis: "current_config_at_request_time"}

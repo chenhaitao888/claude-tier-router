@@ -176,22 +176,37 @@ func TestLockedQuestionReassessedOnceAndUsesIndependentReviewer(t *testing.T) {
 	t.Fatal("question missing from the dashboard")
 }
 
-// Only a reviewer's return keeps the Flash-signed parent on low. An executor's
-// return on a question judged complex is ordinary coordination and plans on high.
+// An executor can release the signed parent's review lock only on its verified return.
 func TestLockedComplexQuestionPlansOnHighAfterExecutorReturn(t *testing.T) {
 	f := newReviewFixture(t)
 	g := f.g
-	coopSend(t, g, coopRequest(CoordinatorModel, "列出字段", ""), 200)
-	coopSend(t, g, lockedQuestion("exec", perfQuestion, true), 200)
-	coopHook(t, g, "session", "exec", "worker-1", "executor", "SubagentStart", "")
-	worker := coopRequest(ExecutorModel, "Measure the extra validation call", "worker-1")
-	worker.Header.Set("x-claude-code-prompt-id", "exec")
-	coopSend(t, g, worker, 200)
-	coopHook(t, g, "session", "exec", "worker-1", "executor", "SubagentStop", `{"status":"needs_design"}`)
-	coopSend(t, g, lockedQuestion("exec", perfQuestion, true), 200)
-	if f.classifies != 1 || len(f.models) != 4 || f.models[1] != g.Config.Low.Model || f.models[3] != g.Config.High.Model {
-		t.Fatal("complex question must get high-tier planning after an executor returns", f.classifies, f.models)
+	warm := coopRequest(CoordinatorModel, "列出字段", "")
+	warm.Header.Set("x-claude-code-prompt-id", "warm")
+	coopSend(t, g, warm, 200)
+	coopSend(t, g, lockedQuestion("task", perfQuestion, true), 200)
+	check := func(r *http.Request, want string) {
+		t.Helper()
+		coopSend(t, g, r, 200)
+		if got := f.models[len(f.models)-1]; got != want || f.classifies != 1 {
+			t.Fatalf("model %s want %s, paid classifications %d", got, want, f.classifies)
+		}
 	}
+	low := g.Config.Low.Model
+	coopHook(t, g, "session", "task", "worker-1", "executor", "SubagentStart", "")
+	check(lockedQuestion("task", perfQuestion, true), low)
+	coopHook(t, g, "session", "task", "worker-1", "executor", "SubagentStop", `{"status":"needs_design"}`)
+	agentReceipt(t, g, "worker-1", "executor", "exec-result", "judgment")
+	check(lockedQuestion("task", perfQuestion, true), low)
+	body := strings.Replace(returnedLookup, "分析架构", perfQuestion, 1)
+	body = strings.Replace(body, `"type":"tool_use"`, `"type":"thinking","signature":"flash-signature","thinking":"fixture"},{"type":"tool_use"`, 1)
+	check(request(body), low) // call1 belongs to a different tool call
+	body = strings.ReplaceAll(body, "call1", "exec-result")
+	// A new event after the receipt is not part of the tool-result round.
+	later := strings.TrimSuffix(body, "]}") + `,{"role":"system","content":"[SYSTEM NOTIFICATION - NOT USER INPUT] other job"}]}`
+	check(request(later), low)
+	partial := strings.Replace(body, `"name":"Agent","id":"exec-result","input":{}}`, `"name":"Agent","id":"exec-result","input":{}},{"type":"tool_use","name":"Read","id":"pending","input":{}}`, 1)
+	check(request(partial), low)
+	check(request(body), g.Config.High.Model)
 }
 
 func TestLockedQuestionSimpleUnknownAndNotifications(t *testing.T) {

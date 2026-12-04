@@ -145,7 +145,7 @@ func (g *Gateway) classify(ctx context.Context, parent Record, r Request) (strin
 		"messages": []any{map[string]any{"role": "user", "content": text}},
 	}
 	body, _ := json.Marshal(payload)
-	resp, err := g.upstream(ctx, g.Config.Low, "/v1/messages", "", body, http.Header{})
+	resp, err := upstream(ctx, g.Client, g.Config.Low, "/v1/messages", "", body, http.Header{})
 	if err != nil {
 		rec.Error = "classifier_transport_error"
 		return "", "classifier_unavailable", 0

@@ -341,3 +341,36 @@ func TestLedgerSideFilesArePrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestRetrospectiveUsesDispatchTimeAcrossPriceBoundary(t *testing.T) {
+	c := testConfig()
+	c.High.Prices = flashPrices()
+	r := Record{Actual: "high", Model: c.High.Model, Started: instant("2026-12-04T08:59:58+08:00"), PricedAt: instant("2026-12-04T09:00:02+08:00"), Complete: true, CostStatus: "pricing_calendar_unavailable", Usage: countedUsage(1_000_000, 0, 0, 0)}
+	r.EstimateUnpriced(c)
+	if r.Retrospective == nil || r.Retrospective.Period != "peak" || r.Retrospective.Amount != 2 {
+		t.Fatal(r.Retrospective)
+	}
+	r.PricedAt = time.Time{}
+	r.Retrospective = nil
+	r.EstimateUnpriced(c)
+	if r.Retrospective == nil || r.Retrospective.Amount != 1 {
+		t.Fatal("legacy record", r.Retrospective)
+	}
+}
+
+func TestAmbiguousDatabasePathRejectedBeforeFileCreation(t *testing.T) {
+	dir := t.TempDir()
+	c := testConfig()
+	c.Database = filepath.Join(dir, "audit?trial.db")
+	if err := c.Validate(); err == nil {
+		t.Fatal("ambiguous database accepted")
+	}
+	if s, err := OpenStore(c.Database); err == nil {
+		s.Close()
+		t.Fatal("opened ambiguous database")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}

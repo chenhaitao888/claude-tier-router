@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -43,7 +44,7 @@ func (r *Request) buildPrefixes() {
 	add := func(section, role string, block any) {
 		data := fingerprintJSON([]any{section, role, block})
 		h.Write(data)
-		media := mediaEstimate{pdfs: r.media.pdfs}
+		media := mediaEstimate{pdfs: r.media.pdfs, resolution: r.media.resolution}
 		media.walk(block)
 		count += (len(data)-media.bytes)/2 + 1 + media.tokens
 		r.Prefixes = append(r.Prefixes, hex.EncodeToString(h.Sum(nil)))
@@ -254,40 +255,31 @@ func Observe(b *branch, r Request, p Provider, tier string, u Usage, at time.Tim
 	if n <= 0 || len(r.PrefixTokens) <= last || r.PrefixTokens[last] <= 0 {
 		return "coverage_unavailable"
 	}
-	entries := b.Cache[tier]
-	// A refreshed entry moves to the end, so trimming the front drops the least
-	// recently observed. Section ends, breakpoints and the full prefix go last:
-	// in a history longer than the cap they survive, so a compacted request can
-	// still match the shared tools and system prefix.
-	anchors := map[int]bool{last: true}
-	for _, i := range r.SectionEnds {
-		anchors[i] = true
-	}
-	for i, marked := range r.CacheBreakpoints {
-		anchors[i] = marked || anchors[i]
-	}
-	refresh := func(i int) {
-		// A changed tail may leave only a shorter cached block reusable. Usage
-		// doesn't give per-block counts, so allocate observed coverage by size.
-		entry := cacheEntry{r.Prefixes[i], n * r.PrefixTokens[i] / r.PrefixTokens[last], at}
-		for j := range entries {
-			if entries[j].Prefix == entry.Prefix {
-				entries = append(entries[:j], entries[j+1:]...)
-				break
+	// Select the newest evidence first, giving stable section ends and explicit
+	// breakpoints priority. Keep storage bounded even when the request is long.
+	const capacity = 256
+	old := b.Cache[tier]
+	size := min(capacity, last+1+len(old))
+	newest := make([]cacheEntry, 0, size)
+	seen := make(map[string]bool, size)
+	for _, wantAnchor := range []bool{true, false} {
+		for i := last; i >= 0 && len(newest) < capacity; i-- {
+			anchor := i == last || slices.Contains(r.SectionEnds, i) || (i < len(r.CacheBreakpoints) && r.CacheBreakpoints[i])
+			prefix := r.Prefixes[i]
+			if anchor != wantAnchor || seen[prefix] {
+				continue
 			}
-		}
-		entries = append(entries, entry)
-	}
-	for _, anchored := range []bool{false, true} {
-		for i := 0; i <= last; i++ {
-			if anchors[i] == anchored {
-				refresh(i)
-			}
+			seen[prefix] = true
+			newest = append(newest, cacheEntry{prefix, n * r.PrefixTokens[i] / r.PrefixTokens[last], at})
 		}
 	}
-	if len(entries) > 256 {
-		entries = entries[len(entries)-256:]
+	for i := len(old) - 1; i >= 0 && len(newest) < capacity; i-- {
+		if !seen[old[i].Prefix] {
+			newest = append(newest, old[i])
+			seen[old[i].Prefix] = true
+		}
 	}
-	b.Cache[tier] = entries
+	slices.Reverse(newest)
+	b.Cache[tier] = newest
 	return "evidence_updated"
 }

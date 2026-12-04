@@ -15,20 +15,35 @@ import (
 )
 
 type Gateway struct {
-	jev       *jevObserver
-	Config    Config
-	RunID     string
-	StartedAt time.Time
-	Store     *Store
-	Engine    *Engine
-	Client    *http.Client
-	Logger    *log.Logger
-	Runtime   http.Handler // optional lifecycle control; same local-origin checks apply
+	jev          *jevObserver
+	Config       Config
+	RunID        string
+	StartedAt    time.Time
+	Store        *Store
+	Engine       *Engine
+	Client       *http.Client
+	streamClient *http.Client
+	Logger       *log.Logger
+	Runtime      http.Handler // optional lifecycle control; same local-origin checks apply
 }
 
 func NewGateway(c Config, s *Store) *Gateway {
-	return &Gateway{jev: newJevObserver(c.Jev.Enabled), Config: c, RunID: newID(), StartedAt: time.Now().UTC(), Store: s, Engine: NewEngine(), Logger: log.Default(),
-		Client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 32, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second,
+		MaxIdleConns: 32, DisableCompression: true,
+	}
+	// Non-streaming providers may send their headers only after generation.
+	stream := transport.Clone()
+	stream.ResponseHeaderTimeout = time.Minute
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Gateway{
+		jev: newJevObserver(c.Jev.Enabled), Config: c, RunID: newID(), StartedAt: time.Now().UTC(),
+		Store: s, Engine: NewEngine(), Logger: log.Default(),
+		Client:       &http.Client{Transport: transport, CheckRedirect: noRedirect},
+		streamClient: &http.Client{Transport: stream, CheckRedirect: noRedirect},
+	}
 }
 func newID() string {
 	var b [16]byte
@@ -147,7 +162,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, 404, "endpoint not found")
 	}
 }
-func (g *Gateway) upstream(ctx context.Context, p Provider, path, query string, body []byte, headers http.Header) (*http.Response, error) {
+func upstream(ctx context.Context, client *http.Client, p Provider, path, query string, body []byte, headers http.Header) (*http.Response, error) {
 	endpoint := p.Endpoint(path)
 	if query != "" {
 		endpoint += "?" + query
@@ -174,7 +189,7 @@ func (g *Gateway) upstream(ctx context.Context, p Provider, path, query string, 
 	} else {
 		req.Header.Set("x-api-key", p.Key())
 	}
-	return g.Client.Do(req)
+	return client.Do(req)
 }
 func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	started := time.Now()
@@ -184,7 +199,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		errorJSON(w, 413, "request exceeds limit or cannot be read")
 		return
 	}
-	req, err := ParseRequest(body)
+	// Auto and shadow assign image inputs to high. Fixed low uses its own profile.
+	vision := g.Config.Provider(g.Config.Mode).imageResolution()
+	req, err := parseRequest(body, vision)
 	if err != nil {
 		errorJSON(w, 400, err.Error())
 		return
@@ -278,7 +295,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		reused := false
 		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
 			questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, skip)
-			if questionReview.needsReviewer() && !req.ExecutorDelegated {
+			if questionReview.needsReviewer() && !req.ExecutorReturned {
 				// The reviewer uses its own high-tier branch. Its return must
 				// not trigger the ordinary thinking override on this parent.
 				// An executor's return is ordinary coordination and still may.
@@ -349,7 +366,11 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(httpReq.Context(), 30*time.Minute)
 	defer cancel()
-	resp, err := g.upstream(ctx, p, "/v1/messages", httpReq.URL.RawQuery, outgoing, httpReq.Header)
+	client := g.Client
+	if req.Stream {
+		client = g.streamClient
+	}
+	resp, err := upstream(ctx, client, p, "/v1/messages", httpReq.URL.RawQuery, outgoing, httpReq.Header)
 	if err != nil {
 		rec.Error = "upstream_transport_error"
 		if httpReq.Context().Err() != nil {

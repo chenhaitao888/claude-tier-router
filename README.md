@@ -25,6 +25,8 @@ cp config.example.json config.json
 
 编辑两个 provider 的 `base_url`、`api_key`、`model`、`auth`、`context_tokens` 和 `prices`。密钥与接口地址一样直接写入本地 `config.json`，不需要设置环境变量。`base_url` 是 API 根地址，可以包含 `/anthropic` 或 `/v1`，不能包含 `/messages`。模型 ID 会显式改写，不依赖供应商对 Claude 模型别名的隐式映射。上下文长度使用实际模型和中转服务的限制；示例值只是占位配置。
 
+`database` 使用文件路径。路径中包含 `?` 时 Router 会在打开账本前报错，避免 SQLite 将文件名后半段解释成连接选项。如果旧配置使用过这种文件名，请先确认实际账本所在位置再修改配置。
+
 连接本机 HTTP 反代时，`base_url` 可以填写 `http://localhost:8000`、`http://127.0.0.1:8000` 或 `http://[::1]:8000`，端口按实际服务修改。非本机接口需使用 HTTPS。这里的 `base_url` 是上游反代地址，网关自己的 `listen` 仍使用 `127.0.0.1:8787` 等回环 IP。
 
 配置完成后，在 Router 项目目录安装命令（macOS / Linux，只需一次）：
@@ -167,6 +169,8 @@ python3 scripts/validate_cooperation.py
 
 ## 上下文与自动压缩
 
+Base64 截图按实际像素和上游视觉分辨率估算，支持 PNG、JPEG、GIF 和 WebP。已识别的标准分辨率 Claude 使用标准档，其他别名默认使用高分辨率预算。若公司代理使用自定义模型名，可在对应 provider 中设置 `"image_resolution": "standard"` 或 `"high"`。这项配置只用于本地预算。[Anthropic 视觉 token 说明](https://platform.claude.com/docs/en/build-with-claude/vision#resolution-and-token-cost)
+
 启动器将 `router-auto` 的上下文容量设为两档 `context_tokens` 的较小值（`CLAUDE_CODE_MAX_CONTEXT_TOKENS`），自动压缩窗口仍取其 75%（`CLAUDE_CODE_AUTO_COMPACT_WINDOW`）。两档均填 1,000,000 时对应 750,000 的窗口；这些是配置值，不能代替供应商实际容量验证。Claude Code 会按自身版本、模型容量和有效配置处理窗口值。启动器保留用户的自动压缩开关；在 `/config` 查看 Auto-compact，`DISABLE_AUTO_COMPACT` / `DISABLE_COMPACT` 等环境变量也可能关闭压缩。
 
 Router 本地估算超限现在返回 HTTP 400 / `invalid_request_error`，消息包含 `prompt is too long`，让 Claude Code 能识别并尝试自动压缩恢复；不再用通用 409 混淆上下文和内容能力错误。错误明确注明本地估算，并在请求详情的 `decision.context_budget` 中记录估算输入、输出预留、合计和两档配置上限。该预检查未派发模型，不产生该次上游费用；由客户端发起的后续压缩调用正常计费，Router 不自行重试。
@@ -251,7 +255,7 @@ DeepSeek 自动缓存通常没有单独的缓存写入加价，仍需按你实�
 - 查找规则不绕过历史兼容、内容能力、上下文、固定模式或缓存成本约束，也不会把复杂主任务的任意工具续接自动降档。复杂任务已明确的执行工作需通过独立 `router-executor` 交接；委派后的主请求按剩余工作选择档位。分类器也会区分现有架构中的事实查找和架构设计，无法确定时保守回退。
 - 分类器输入独立保留任务，再填充有界近期上下文；接受单个 JSON 对象或单个 JSON 代码围栏，拒绝重复字段、缺失字段、非法枚举、越界置信度、矛盾决策和额外内容。输出截断也保守回退。详细原因、停止原因、输出长度会入账，正文不记录；不自动付费重试。DeepSeek Anthropic 接口仅支持 `output_config.effort`，所以没有依赖不受支持的强制 JSON schema 参数。
 - auto 命中本地复杂任务规则 `complexity_rule` 或内容能力规则 `content_requires_high_capability`（image / document / search_result）时，即使历史中有 Flash 的 thinking / redacted_thinking，也直接使用 high 并跳过付费分类器。对应越过限制理由为 `complexity_overrides_thinking` 或 `capability_overrides_thinking`。仅因 `allow_text_switch` 关闭而锁定的普通文本历史同样适用，理由为 `complexity_overrides_text_lock` 或 `capability_overrides_text_lock`。这项例外独立于 `allow_text_switch`，仍受高级模型上下文限制；工具失败信号、分类器建议或不确定回退本身不触发此例外。服务端工具等其他受保护状态继续限制切换；若来源 Flash 又不满足内容能力要求，则返回 409、不调用模型，不能通过历史兼容例外放行不支持的内容。
-- 切换仅替换请求的模型字段，完整保留 thinking 签名、工具调用和结果。**路由放行不代表上游兼容性已验证**；如果高档接口拒绝异源 thinking，原样返回并记录错误，不自动重试或退回 Flash。普通任务仍遵守历史锁；换一个 prompt_id 不能清除历史。`/api/info` 和新请求详情中的 `routing_version: "locked-question-review-v1"` 可用于确认已运行这版逻辑，既有 `policy.version` 配置不需要修改。
+- 切换仅替换请求的模型字段，完整保留 thinking 签名、工具调用和结果。**路由放行不代表上游兼容性已验证**；如果高档接口拒绝异源 thinking，原样返回并记录错误，不自动重试或退回 Flash。普通任务仍遵守历史锁；换一个 prompt_id 不能清除历史。`/api/info` 和新请求详情中的 `routing_version: "executor-receipt-v2"` 可用于确认已运行这版逻辑，既有 `policy.version` 配置不需要修改。
 - 缓存前缀按 tools → system → message 内容块构建，支持消息增长、标记移动和未缓存尾部修改。显式缓存考虑断点及 20 块回看范围；自动缓存从完整响应的输入 usage 建立预测。各模型与分支隔离、TTL 过期失效，覆盖量由 usage 按前缀相对大小分摊，再保守打八折。未缓存尾部按普通输入费率估算。
 - “路由诊断”默认展示本次 Router 启动产生的请求，可切换到全部历史；顶部显示当前生效的模式、分类器与文本历史切换开关。分类器结果、跳过原因和切换限制按所选范围统计，缓存预测值、实际值、漏预测次数和平均绝对误差按预测版本分别汇总。未知价格仍不影响请求和 token 占比。
 
@@ -317,7 +321,7 @@ go vet ./...
 
 项目结构：`cmd/router` 为命令行，`internal/router` 为代理、路由与存储，`internal/router/web` 为内嵌页面。完整产品方案见 [设计文档](docs/design.md)，真实联调步骤见 [接口验证](docs/provider-validation.md)，前期真实对照见 [v3 验证报告](docs/v3-validation.md)，交互请求缓存修复与证据验收见 [v4 验证报告](docs/v4-validation.md)。
 
-“我的问题”和“逐请求明细”分别分页，每页可选 **10 / 20 / 50** 条，默认 20 条。单个问题的请求明细也支持分页；切换每页数量或请求筛选时回到第一页，刷新保留当前页。问题统计始终覆盖其完整账本，翻页不会改变验收表单绑定的问题或混用草稿。
+“我的问题”和“逐请求明细”分别分页，每页可选 **10 / 20 / 50** 条，默认 20 条。单个问题的请求明细也支持分页；切换每页数量或请求筛选时回到第一页，同一标签页重新加载时，会恢复问题、全局请求和 Jev 列表的页码、每页条数、筛选条件及滚动位置。问题统计始终覆盖其完整账本，翻页不会改变验收表单绑定的问题或混用草稿。
 
 `GET /api/tasks?page=1&page_size=20` 返回 `tasks`；`GET /api/records?page=1&page_size=20` 和 `GET /api/task-records?session_id=...&prompt_id=...&page=1&page_size=20` 返回 `records`。响应均包含 `page`、`page_size`、`total`、`total_pages`；超出末页时返回末页，空列表使用第 1 页。请求明细按完整会话和提问标识筛选，不限制在最近 500 / 1000 条。问题页按开始时间倒序，全部请求按时间倒序，指定问题的请求按时间正序。摘要与反馈不受分页影响；任务费用包含已关联的推理、后台和分类调用，按币种汇总。
 

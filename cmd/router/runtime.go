@@ -358,11 +358,16 @@ func ensureRuntime(c router.Config, configPath string) (*runtimeLease, error) {
 				return nil, fmt.Errorf("gateway configuration or binary differs (active sessions: %d, in-flight requests: %d); close active sessions and restart the gateway", info.ActiveClients, info.ActiveRequests)
 			}
 			if err := stopRuntime(address, info.RunID, false); err != nil {
-				if !errors.Is(err, errRuntimeChanged) {
+				// A transport failure gives no reliable information about who
+				// owns the listener now. Explicit refusals (e.g. active leases)
+				// still fail immediately.
+				var transportErr *url.Error
+				if !errors.Is(err, errRuntimeChanged) && !errors.As(err, &transportErr) {
 					return nil, err
 				}
-				// A concurrent launcher stopped the same idle gateway first and is
-				// replacing it; probe again instead of failing or racing it.
+				// The old listener may have closed before it could return its 409.
+				// Re-discover the current owner before attaching or starting a replacement.
+				started = false
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}

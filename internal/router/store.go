@@ -64,7 +64,19 @@ type Feedback struct {
 // never block the writer, and a refresh cannot delay request bookkeeping.
 type Store struct{ db, read *sql.DB }
 
+// The configuration names a filesystem path. SQLite interprets '?' as the
+// start of DSN options. Reject it before creating or chmodding either file.
+func validateDatabasePath(path string) error {
+	if strings.Contains(path, "?") {
+		return errors.New("database path must not contain '?'")
+	}
+	return nil
+}
+
 func OpenStore(path string) (*Store, error) {
+	if err := validateDatabasePath(path); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -119,11 +131,7 @@ func OpenStore(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	sep := "?"
-	if strings.Contains(path, "?") {
-		sep = "&"
-	}
-	read, err := sql.Open("sqlite", path+sep+"_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	read, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)")
 	if err == nil {
 		read.SetMaxOpenConns(4)
 		err = read.Ping()
