@@ -1,6 +1,7 @@
 package router
 
 import (
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -113,19 +114,44 @@ func directRule(r Request) (string, string, float64) {
 	if (r.RequestClass == "" || r.RequestClass == "main" || r.RequestClass == "subagent") && isLookupTask(text) {
 		return "low", "lookup_task_rule", 0.8
 	}
-	for _, term := range []string{"architecture", "deadlock", "race condition", "security", "migration", "distributed", "跨模块", "架构", "死锁", "并发", "安全漏洞", "分布式", "重构", "又错", "仍然失败"} {
-		if strings.Contains(text, term) {
-			return "high", "complexity_rule", 0.85
-		}
+	if complexWords.MatchString(text) || containsCJKTerm(text, complexCJK) {
+		return "high", "complexity_rule", 0.85
 	}
-	if len(text) > 0 && utf8.RuneCountInString(text) < 1800 {
-		for _, term := range []string{"explain", "summarize", "translate", "rename", "typo", "format", "解释", "总结", "翻译", "重命名", "拼写", "格式", "注释"} {
-			if strings.Contains(text, term) {
-				return "low", "simple_task_rule", 0.8
-			}
-		}
+	if len(text) > 0 && utf8.RuneCountInString(text) < 1800 && (simpleWords.MatchString(text) || containsCJKTerm(text, simpleCJK)) {
+		return "low", "simple_task_rule", 0.8
 	}
 	return "", "uncertain", 0
+}
+
+// English keywords match whole words, so "format" does not fire inside
+// "information". Chinese has no word boundaries: a keyword is rejected only
+// inside known compounds, such as 并发送 (and send) or 框架构建 (build a framework).
+var complexWords = regexp.MustCompile(`\b(architectur\w*|deadlock\w*|race conditions?|security|migrations?|distributed)\b`)
+var simpleWords = regexp.MustCompile(`\b(explain\w*|summari[sz]e\w*|translate\w*|rename\w*|typos?|format\w*)\b`)
+
+type cjkTerm struct{ term, notBefore, notAfter string }
+
+var complexCJK = []cjkTerm{{"跨模块", "", ""}, {"架构", "框", ""}, {"死锁", "", ""}, {"并发", "", "送布起出给表现"},
+	{"安全漏洞", "", ""}, {"分布式", "", ""}, {"重构", "", ""}, {"又错", "", ""}, {"仍然失败", "", ""}}
+var simpleCJK = []cjkTerm{{"解释", "", "器"}, {"总结", "", ""}, {"翻译", "", ""}, {"重命名", "", ""}, {"拼写", "", ""}, {"格式", "", ""}, {"注释", "", ""}}
+
+func containsCJKTerm(text string, terms []cjkTerm) bool {
+	for _, t := range terms {
+		for rest, offset := text, 0; ; {
+			i := strings.Index(rest, t.term)
+			if i < 0 {
+				break
+			}
+			start, end := offset+i, offset+i+len(t.term)
+			before, _ := utf8.DecodeLastRuneInString(text[:start])
+			after, _ := utf8.DecodeRuneInString(text[end:])
+			if !strings.ContainsRune(t.notBefore, before) && !strings.ContainsRune(t.notAfter, after) {
+				return true
+			}
+			rest, offset = text[end:], end
+		}
+	}
+	return false
 }
 func Estimate(r Request, p Provider, cached, output int) *float64 {
 	if p.Prices == nil {
@@ -155,7 +181,7 @@ func Decide(c Config, r Request, b *branch, recommend, reason string, confidence
 	d := Decision{RoutingVersion: RoutingVersion, Recommended: recommend, Confidence: confidence, Reasons: []string{reason}, Classifier: "rules", TaskChars: utf8.RuneCountInString(r.Text), TaskExtraction: r.TaskExtraction, ProtectionReasons: r.ProtectionReasons, CachePredictionVersion: "block-prefix-v4"}
 	_, d.SwitchBlockedReason = historyConstraint(c, r, b)
 	d.SwitchAllowed = d.SwitchBlockedReason == ""
-	if override := thinkingOverrideReason(c, r); override != "" {
+	if override := historyOverrideReason(c, r); override != "" {
 		d.Reasons = append(d.Reasons, override)
 	}
 	if d.Recommended == "" {
@@ -276,8 +302,19 @@ func Decide(c Config, r Request, b *branch, recommend, reason string, confidence
 // This is a routing policy override, not a claim that foreign signatures are
 // compatible. Forwarding still preserves every block; upstream errors surface.
 // Server-side state and unknown protection types retain their history lock.
-func thinkingOverrideReason(c Config, r Request) string {
-	if c.Mode != "auto" || !r.HasHistory || !r.Protected || len(r.ProtectionReasons) == 0 {
+// Plain text history locked by allow_text_switch=false is less constrained than
+// thinking history, so the same upgrades apply to it.
+func historyOverrideReason(c Config, r Request) string {
+	if c.Mode != "auto" || !r.HasHistory {
+		return ""
+	}
+	suffix := "_overrides_thinking"
+	if !r.Protected {
+		if c.Policy.AllowTextSwitch {
+			return "" // nothing is locked
+		}
+		suffix = "_overrides_text_lock"
+	} else if len(r.ProtectionReasons) == 0 {
 		return ""
 	}
 	for _, kind := range r.ProtectionReasons {
@@ -294,11 +331,11 @@ func thinkingOverrideReason(c Config, r Request) string {
 	if tier == "high" {
 		switch reason {
 		case "complexity_rule":
-			return "complexity_overrides_thinking"
+			return "complexity" + suffix
 		case "content_requires_high_capability":
-			return "capability_overrides_thinking"
+			return "capability" + suffix
 		case "cooperation_coordination":
-			return "cooperation_coordination_overrides_thinking"
+			return "cooperation_coordination" + suffix
 		}
 	}
 	return ""
@@ -310,7 +347,7 @@ func historyConstraint(c Config, r Request, b *branch) (string, string) {
 	if !r.HasHistory {
 		return "", ""
 	}
-	if thinkingOverrideReason(c, r) != "" {
+	if historyOverrideReason(c, r) != "" {
 		return "", ""
 	}
 	if !r.Protected && c.Policy.AllowTextSwitch {
@@ -346,7 +383,7 @@ func classifierSkip(c Config, r Request, b *branch, tier string) string {
 	if c.Mode == "high" || c.Mode == "low" {
 		return "fixed_mode"
 	}
-	if thinkingOverrideReason(c, r) != "" {
+	if historyOverrideReason(c, r) != "" {
 		return "rule_decided"
 	}
 	if _, reason := historyConstraint(c, r, b); reason != "" {

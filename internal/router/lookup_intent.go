@@ -12,7 +12,8 @@ var lookupReasoning = regexp.MustCompile(`\b(` +
 	`analy[sz]\w*|analysis|design\w*|review\w*|audit\w*|debug\w*|diagnos\w*|why|how|caus\w*|reason\w*|compar\w*|impact\w*|risk\w*|tradeoffs?|trade-offs?|recommend\w*|choos\w*|` +
 	`deadlocks?|race conditions?|data races?|inconsisten\w*|conflict\w*|fail\w*|lose|losing|lost|security|permissions?|authentica\w*|authori[sz]\w*|attack\w*|inject\w*|vulnerabilit\w*|` +
 	`fix\w*|implement\w*|optimi[sz]\w*|refactor\w*|migrat\w*|chang\w*|modif\w*|delet\w*|creat\w*|rewrit\w*|replac\w*|deploy\w*|validat\w*|verif\w*|prov\w*|ensur\w*|` +
-	`explain\w*|summari[sz]\w*|acceptance|correctness|should|ought|need\w*|whether)\b`)
+	`explain\w*|summari[sz]\w*|acceptance|correctness|should|ought|need\w*|whether|` +
+	`bugs?|buggy|wrong|incorrect\w*|errors?|broken|problems?)\b`)
 
 // Recognize only explicit retrieval of existing names/definitions. A topic noun
 // such as "architecture" is not itself evidence of a design task. Mixed tasks
@@ -34,6 +35,8 @@ func isLookupTask(text string) bool {
 		"验收", "重写", "改写", "改动", "替换", "部署", "上线", "发布", "补齐",
 		"说明", "解释", "总结", "推导", "推演", "应该", "应当", "需要", "选型",
 		"数据竞争", "竞态", "不一致", "冲突", "丢失", "隐患", "不安全", "故障", "异常",
+		// Faults and correctness questions need diagnosis, not a name lookup.
+		"报错", "错误", "出错", "写错", "错了", "不对", "正确", "有问题", "有没有问题", "什么问题",
 	}) || lookupReasoning.MatchString(text) {
 		return false
 	}

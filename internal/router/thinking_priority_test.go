@@ -252,3 +252,31 @@ func TestThinkingUpgradeDoesNotFallbackOnUpstreamRejection(t *testing.T) {
 		t.Fatal("failed upgrade changed history origin")
 	}
 }
+
+// Plain text history locked by allow_text_switch=false is less constrained than
+// thinking history, so a screenshot or explicit complexity may also upgrade it.
+func TestTextHistoryLockAllowsTheSameUpgradesAsThinking(t *testing.T) {
+	text := `{"model":"router-auto","max_tokens":100,"messages":[{"role":"user","content":"列出字段"},{"role":"assistant","content":"answer"},{"role":"user","content":[{"type":"text","text":"这个按钮为什么错位"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}`
+	for _, origin := range []string{"low", ""} {
+		c := testConfig()
+		c.Mode, c.Policy.AllowTextSwitch = "auto", false
+		r := parseTestRequest(t, text)
+		b := &branch{Current: origin, Cache: map[string][]cacheEntry{}}
+		tier, reason, confidence := Rule(r)
+		d := Decide(c, r, b, tier, reason, confidence)
+		if d.Selected != "high" || d.Error != "" || !slices.Contains(d.Reasons, "capability_overrides_text_lock") {
+			t.Fatalf("origin=%q: %+v", origin, d)
+		}
+		c.Policy.AllowTextSwitch = true
+		if d := Decide(c, r, b, tier, reason, confidence); d.Selected != "high" || slices.Contains(d.Reasons, "capability_overrides_text_lock") {
+			t.Fatal("an unlocked history needs no override", d)
+		}
+	}
+	// A request without an upgrade signal keeps the text lock.
+	r := parseTestRequest(t, strings.Replace(text, `,{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}`, "", 1))
+	c := testConfig()
+	c.Mode, c.Policy.AllowTextSwitch = "auto", false
+	if d := Decide(c, r, &branch{Current: "low", Cache: map[string][]cacheEntry{}}, "low", "classifier_simple", 0.9); d.Selected != "low" || d.SwitchBlockedReason != "text_history_switch_disabled" {
+		t.Fatal("text lock must still hold without an upgrade signal", d)
+	}
+}

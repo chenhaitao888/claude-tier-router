@@ -34,7 +34,7 @@
 
 规则与提示词需要用真实工作任务持续校准，不能仅凭文本长度决定能力。首次实现的词表属于可检查的起点，不是训练好的复杂度分类模型。测试失败可能由环境或权限造成，必须由评估层进一步归因。
 
-自动切换默认关闭跨模型文本历史接续。完成实际接口验证后，可打开 allow_text_switch；这一开关只放行普通文本和客户端工具历史。auto 下本地 `complexity_rule` 或 `content_requires_high_capability` 命中后，若保护原因仅有 thinking / redacted_thinking，则直接使用高级模型，即使来源未知或 allow_text_switch 关闭也允许升级；不调用分类器，仍检查高级模型上下文限制。普通任务、工具失败信号、模型分类结论和服务端工具等其他状态继续使用原历史约束。固定模式不受此例外影响。auto 不能借助同源受保护历史放行 Flash 不支持的 image / document / search_result；当服务端状态锁定来源 Flash 且又需要高级内容能力时，返回 409 而不派发。
+自动切换默认关闭跨模型文本历史接续。完成实际接口验证后，可打开 allow_text_switch；这一开关只放行普通文本和客户端工具历史。auto 下本地 `complexity_rule` 或 `content_requires_high_capability` 命中后，若保护原因仅有 thinking / redacted_thinking，则直接使用高级模型，即使来源未知或 allow_text_switch 关闭也允许升级。没有受保护内容、仅因 allow_text_switch 关闭而锁定的普通文本历史限制更少，同样适用这一例外，越过理由记为 `complexity_overrides_text_lock` / `capability_overrides_text_lock`；不调用分类器，仍检查高级模型上下文限制。普通任务、工具失败信号、模型分类结论和服务端工具等其他状态继续使用原历史约束。固定模式不受此例外影响。auto 不能借助同源受保护历史放行 Flash 不支持的 image / document / search_result；当服务端状态锁定来源 Flash 且又需要高级内容能力时，返回 409 而不派发。
 
 该例外只改变路由优先级，不删除或重写 thinking、签名、工具调用和结果。上游对异源历史的兼容性必须单独验证；拒绝时透传错误并记入失败记录，不自动降级或付费重试。请求详情记录 `complexity_overrides_thinking` / `capability_overrides_thinking` 和 `routing_version`，可与旧策略记录区分。
 

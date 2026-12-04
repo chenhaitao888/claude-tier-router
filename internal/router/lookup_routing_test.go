@@ -214,3 +214,30 @@ func lookupFixture(t *testing.T) (*Gateway, *Store, *atomic.Int64) {
 	})}
 	return g, s, calls
 }
+
+func TestKeywordRulesMatchWordsNotFragments(t *testing.T) {
+	for _, tc := range []struct{ text, reason string }{
+		// Fault and correctness questions need diagnosis, not a cheap lookup.
+		{"Find the bug in these fields", "uncertain"},
+		{"What's wrong with these fields?", "uncertain"},
+		{"Which constants are incorrect?", "uncertain"},
+		{"看一下这个字段的计算逻辑有没有问题", "uncertain"},
+		{"找出报错的字段", "uncertain"},
+		{"列出哪些配置项写错了", "uncertain"},
+		{"列出订单表的字段", "lookup_task_rule"},
+		// A keyword inside another word or a Chinese compound is not a signal.
+		{"Why is user information leaking across tenants?", "uncertain"},
+		{"修改这个函数并发送通知", "uncertain"},
+		{"合并发布分支", "uncertain"},
+		{"这个框架构建很慢", "uncertain"},
+		{"Python 解释器启动报内存不足", "uncertain"},
+		{"分析这里的并发控制", "complexity_rule"},
+		{"fix the deadlocks in the scheduler", "complexity_rule"},
+		{"Reformat? No: format this file", "simple_task_rule"},
+		{"解释这个函数", "simple_task_rule"},
+	} {
+		if _, reason, _ := Rule(Request{Text: tc.text, RequestClass: "main"}); reason != tc.reason {
+			t.Errorf("%q: got %s want %s", tc.text, reason, tc.reason)
+		}
+	}
+}
