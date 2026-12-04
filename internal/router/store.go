@@ -68,6 +68,16 @@ func OpenStore(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
+	// SQLite gives the -wal and -shm files the database file's mode, so the
+	// database must be private before the first connection creates them.
+	if f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0600); err != nil {
+		return nil, err
+	} else if err = f.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
@@ -102,9 +112,12 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = os.Chmod(path, 0600); err != nil {
-		db.Close()
-		return nil, err
+	// Side files left by an older version may predate the private database.
+	for _, side := range []string{path + "-wal", path + "-shm"} {
+		if err = os.Chmod(side, 0600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			db.Close()
+			return nil, err
+		}
 	}
 	sep := "?"
 	if strings.Contains(path, "?") {

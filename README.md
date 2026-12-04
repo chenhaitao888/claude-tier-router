@@ -288,7 +288,7 @@ v4 针对 Claude Code 交互模式补充了缓存元数据适配：已识别的 
 
 Opus 的输入、输出和缓存读取价格采用用户报价；缓存写入按 [OpenRouter 官方价格](https://openrouter.ai/anthropic/claude-opus-5.5/providers)补齐。DeepSeek 价格采用用户报价及[官方分时规则](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)：北京时间周一至周五 09:00–12:00、14:00–18:00 为高峰，周末和节假日为空闲。区间含起点，不含终点，按请求发出时间选择价格。DeepSeek 自动缓存没有单独写入加价，正常未命中输入仍按普通输入费计费。
 
-`prices.peak` 保存时区、星期、时间窗、假期日期、日历有效范围和高峰费率。节假日当前根据[2026 年官方安排](https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html)和[2027 年官方安排](https://www.sdxc.gov.cn/jryw/gnwzdxw/202611/t20261106_18279442.htm)配置，供应商实际账单口径仍需对账；超过日历覆盖范围时显示价格未知，避免把未收录假期算成高峰。无需在每次请求时联网查询日历。
+`prices.peak` 保存时区、星期、时间窗、假期日期、日历有效范围和高峰费率。时间窗结束可写 `24:00`，表示持续到当天结束。节假日当前根据[2026 年官方安排](https://www.beijing.gov.cn/zhengce/zhengcefagui/202511/t20251104_4258873.html)和[2027 年官方安排](https://www.sdxc.gov.cn/jryw/gnwzdxw/202611/t20261106_18279442.htm)配置，供应商实际账单口径仍需对账；超过日历覆盖范围时显示价格未知，避免把未收录假期算成高峰。无需在每次请求时联网查询日历。
 
 ## 统计和反馈
 

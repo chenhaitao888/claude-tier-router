@@ -216,6 +216,9 @@ func (h *RoutingHealth) add(r Record) {
 	stats.AbsoluteError += errorTokens
 }
 
+// A locally rejected request was never sent upstream, so it has no cost to know.
+func (r Record) notDispatched() bool { return r.CostStatus == "not_dispatched" }
+
 func (r Record) recordedCost() *Money {
 	if r.CostAmount != nil && (r.CostCurrency == "USD" || r.CostCurrency == "CNY") {
 		return &Money{*r.CostAmount, r.CostCurrency}
@@ -259,7 +262,7 @@ func (s *Store) Summary(configs ...Config) (Summary, error) {
 			if r.Kind == "classifier" {
 				out.ClassifierCosts[money.Currency] += money.Amount
 			}
-		} else {
+		} else if !r.notDispatched() {
 			out.UnknownCost++
 			if r.Retrospective != nil {
 				out.EstimatedRequests++

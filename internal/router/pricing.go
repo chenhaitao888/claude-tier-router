@@ -60,8 +60,12 @@ func (p Prices) Validate() error {
 	for _, w := range s.Windows {
 		a, e1 := time.Parse("15:04", w.Start)
 		b, e2 := time.Parse("15:04", w.End)
-		if e1 != nil || e2 != nil || !a.Before(b) || a.Format("15:04") != w.Start || b.Format("15:04") != w.End {
-			return errors.New("peak windows must be HH:MM start < end")
+		end := b.Format("15:04")
+		if w.End == "24:00" { // end of day; At compares clocks, and every clock sorts below it
+			b, e2, end = time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), nil, w.End // parsed clocks fall on Jan 1, year 0
+		}
+		if e1 != nil || e2 != nil || !a.Before(b) || a.Format("15:04") != w.Start || end != w.End {
+			return errors.New("peak windows must be HH:MM start < end (end may be 24:00)")
 		}
 	}
 	for _, day := range s.OffPeakDates {
@@ -147,7 +151,8 @@ func (r *Record) FinalizeCost() {
 // Cost estimates for unpriced history are view-only. Never replace the ledger
 // or an existing price snapshot, or apply a model's rate to a different model.
 func (r *Record) EstimateUnpriced(c Config) {
-	if r.Prices != nil || r.CostUSD != nil || r.CostAmount != nil || r.CostStatus != "prices_not_configured" || !r.Complete {
+	unpriced := r.CostStatus == "prices_not_configured" || r.CostStatus == "pricing_calendar_unavailable"
+	if r.Prices != nil || r.CostUSD != nil || r.CostAmount != nil || !unpriced || !r.Complete {
 		return
 	}
 	if r.Actual != "high" && r.Actual != "low" {

@@ -200,7 +200,7 @@ func (s *Store) allTasks(c Config) (TaskList, error) {
 		r.EstimateUnpriced(c)
 		if money := r.recordedCost(); money != nil {
 			g.Costs[money.Currency] += money.Amount
-		} else {
+		} else if !r.notDispatched() {
 			g.UnknownCosts++
 			if r.Retrospective != nil {
 				g.EstimatedCosts[r.Retrospective.Currency] += r.Retrospective.Amount

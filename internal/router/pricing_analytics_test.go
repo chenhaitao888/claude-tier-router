@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -268,5 +269,75 @@ func TestGatewayPersistsNativeCostAndSummaryDoesNotTreatItAsUnknown(t *testing.T
 	summary, err := s.Summary(g.Config)
 	if err != nil || summary.UnknownCost != 0 || summary.KnownCostUSD != 0 || math.Abs(summary.KnownCosts["CNY"]-want) > 1e-12 {
 		t.Fatal("native cost counted incorrectly", summary, err)
+	}
+}
+
+func TestLocalRejectionsCostNothingAndCalendarGapsGetEstimates(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "costs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, r := range []Record{
+		{ID: "rejected", Kind: "inference", Session: "session", Prompt: "task", HTTPStatus: 409, Error: "unknown_history_origin", CostStatus: "not_dispatched"},
+		// Tuesday 10:00 in Shanghai, after the configured holiday calendar ends.
+		{ID: "after-calendar", Kind: "inference", Session: "session", Prompt: "task", Actual: "low", Model: "test-flash", Started: instant("2028-01-04T10:00:00+08:00"), Complete: true, CostStatus: "pricing_calendar_unavailable", Usage: countedUsage(1000000, 0, 0, 0)},
+	} {
+		if err = s.Save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := testConfig()
+	c.Low.Prices = flashPrices()
+	out, err := s.Summary(c)
+	if err != nil || out.UnknownCost != 1 || out.UnestimatedCost != 1 || out.Undispatched != 1 {
+		t.Fatalf("a request that was never sent is not an unknown cost: %+v %v", out, err)
+	}
+	c.Low.Prices.Peak.CalendarThrough = "2028-12-31"
+	out, err = s.Summary(c)
+	if err != nil || out.UnestimatedCost != 0 || out.EstimatedRequests != 1 || math.Abs(out.EstimatedCosts["CNY"]-2) > 1e-9 {
+		t.Fatalf("history after a calendar gap should be estimated once the calendar covers it: %+v %v", out, err)
+	}
+	tasks, err := s.Tasks(c, 10)
+	if err != nil || len(tasks.Tasks) != 1 || tasks.Tasks[0].UnknownCosts != 1 {
+		t.Fatal("task counted the local rejection as an unknown cost", tasks, err)
+	}
+}
+
+func TestPeakWindowMayEndAtMidnight(t *testing.T) {
+	p := flashPrices()
+	p.Peak.Windows = []PriceWindow{{"18:00", "24:00"}}
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, period := p.At(instant("2026-11-17T23:59:30+08:00")); period != "peak" {
+		t.Fatal("the last minute before midnight is inside an 18:00-24:00 window", period)
+	}
+	if _, period := p.At(instant("2026-11-18T00:00:00+08:00")); period != "off_peak" {
+		t.Fatal("midnight starts the next day", period)
+	}
+	for _, w := range []PriceWindow{{"24:00", "24:00"}, {"18:00", "24:01"}, {"18:00", "25:00"}} {
+		p.Peak.Windows = []PriceWindow{w}
+		if p.Validate() == nil {
+			t.Fatal("invalid window accepted", w)
+		}
+	}
+}
+
+func TestLedgerSideFilesArePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err = s.Save(Record{ID: "one", Kind: "inference"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(name)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("ledger file readable by other users", name, info.Mode(), err)
+		}
 	}
 }
