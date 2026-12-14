@@ -20,7 +20,7 @@ var lookupReasoning = regexp.MustCompile(`\b(` +
 // and ambiguous wording fall through to the existing rules/classifier; this is
 // a conservative heuristic, not a semantic parser or a history-switch override.
 func isLookupTask(text string) bool {
-	if text == "" || utf8.RuneCountInString(text) >= 1800 {
+	if text == "" || utf8.RuneCountInString(text) >= 1800 || localEdit.MatchString(text) {
 		return false
 	}
 	if containsLookupTerm(text, []string{

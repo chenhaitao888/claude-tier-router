@@ -34,7 +34,8 @@ def run_case(case):
         (work / "data.csv").write_text("value\n1\n2\n3\n")
     else:
         (work / "go.mod").write_text("module fixture\n\ngo 1.23.0\n")
-        (work / "calc.go").write_text("package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+        if case != "first-write":
+            (work / "calc.go").write_text("package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
         (work / "calc_test.go").write_text('package fixture\nimport "testing"\nfunc TestAdd(t *testing.T) { if Add(2,3)!=5 { t.Fatal("wrong sum") } }\n')
     cc = root / "cc"
     cc.mkdir()
@@ -122,13 +123,20 @@ def run_case(case):
                     else:
                         content, stop = text("Done with fixture evidence.")
                 elif case == "first-write":
-                    path = work / "confirmation.txt"
+                    path = work / "calc.go"
                     if n == 2:
                         result = tool_result(1)
                         state["paused"] = result.get("is_error") and "Execution checkpoint" in json.dumps(result) and not path.exists()
-                    if n <= 2:
-                        content, stop = tool("Write", {"file_path": str(path), "content": "confirmed\n"})
+                    if n == 3:
+                        result = tool_result(2)
+                        state["retry_paused"] = result.get("is_error") and "repeat a paused change" in json.dumps(result) and not path.exists()
+                    if n <= 3:
+                        content, stop = tool("Write", {"file_path": str(path), "content": "package fixture\n\nfunc Add(a, b int) int { return a + b }\n"})
+                    elif n == 4:
+                        content, stop = tool("Bash", {"command": "go test ./...", "description": "Verify fixture addition"})
                     else:
+                        result = tool_result(4)
+                        state["verified"] = result and not result.get("is_error") and "fixture" in json.dumps(result.get("content"))
                         content, stop = text("Fixture write complete.")
                 elif case in ("batch", "batch-low") and n in (1, 2):
                     if n == 2:
@@ -202,6 +210,8 @@ def run_case(case):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "SHELL", "TMPDIR") if k in os.environ}
     env.update(CLAUDE_CONFIG_DIR=str(cc), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", API_TIMEOUT_MS="10000", CLAUDE_CODE_MAX_RETRIES="0")
     question = "List the existing architecture table names." if case in ("lookup", "batch-low") else "Analyze the architecture fixture and delegate its bounded execution and review."
+    if case == "first-write":
+        question = "在现有架构中补上 Add 函数，运行定向测试。"
     args = [str(REPO / "bin/router"), "claude", "-config", str(path), "-cooperate", "--", "-p", question, "--tools", "Agent,Read,Write,Edit,Bash", "--allowedTools", "Agent,Read,Write,Edit,Bash(go test*)", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--output-format", "stream-json", "--verbose", "--debug-file", str(root / "debug.log")]
     proc = None
     try:
@@ -255,8 +265,12 @@ def run_case(case):
         if case == "lookup":
             assert state.get("budget_hint") and state["execution"] == 2, (str(root), state)
         if case == "first-write":
-            assert state.get("paused") and len(coordinator) == 3 and not runs, (str(root), state)
-            assert (work / "confirmation.txt").read_text() == "confirmed\n", str(root)
+            assert all(state.get(k) for k in ("paused", "retry_paused", "verified")) and not runs, (str(root), state)
+            assert [r["decision"]["reasons"][0] for r in coordinator[1:]] == [
+                "cooperation_write_handoff", "cooperation_write_retry", "cooperation_check_edits", "cooperation_review_checks"
+            ], str(root)
+            assert [r["actual_tier"] for r in coordinator] == ["high", "high", "high", "low", "high"], str(root)
+            subprocess.run(["go", "test", "./..."], cwd=work, check=True, capture_output=True)
             print(json.dumps({"case": case, "passed": True, "main": len(coordinator)}), flush=True)
             return
         if case == "batch":

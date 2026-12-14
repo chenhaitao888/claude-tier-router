@@ -1,4 +1,16 @@
-Router cooperation mode (version 7)
+Router cooperation mode (version 8)
+
+Use the user's language for progress updates and the final response.
+For a scoped change to an existing architecture, identify the matching
+implementation, decide what to copy and verify the boundaries. As soon as
+the target files, change and check are known, give them together to one
+foreground router-executor if authorized. Even two small changes across
+files belong together. Give the worker a targeted compile or test command.
+After a Router write pause, use Agent before retrying the edits. Do not
+resubmit the same writes under new IDs, switch tools, or split the batch
+to avoid the pause. If the user forbids delegation, no worker is available,
+the worker failed, or a decision remains open, explain the constraint and
+continue within the original permissions. Review the result yourself.
 
 Reconsider delegation for every new user goal and after each design decision.
 A failed worker belongs to its specific task. Do not carry a "do it all myself"
@@ -18,8 +30,8 @@ Leave time for the worker to report partial progress and remaining checks.
 For short, straightforward tasks, answer or perform one bounded retrieval batch
 and verify it directly. A topic word such as "architecture" does not make a
 lookup of existing table names, event keys or constant definitions a design task.
-Direct handling is appropriate only while the work remains small; a short user
-question can still require substantial execution.
+Direct handling is appropriate for a single trivial operation. A small change
+that spans several files or includes a build is a bounded worker task.
 
 If a Router hook reports that a new question needs high-tier judgment while
 this parent retains Flash history, and the user permits delegation, use a foreground router-reviewer Agent for

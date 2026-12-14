@@ -32,9 +32,10 @@ func (s *Store) addExecutionSignals(groups map[taskKey]*TaskSummary, aliases tas
 	return rows.Err()
 }
 
-const planHint = "Reassess this goal independently of past worker failures. Before the next batch, check whether the scope and checks are settled. If so and permitted, use one fresh foreground router-executor for a small text-only task. Give exact files, changes and checks. Extract any necessary facts from old screenshots yourself. Keep diagnosis, acceptance and publishing in the parent. Handle a single trivial operation directly."
+const planHint = "Reassess this goal independently of past worker failures. Before the next batch, check whether the scope and checks are settled. If so and permitted, use one fresh foreground router-executor for a small text-only task. Give exact files, changes and checks. Extract any necessary facts from old screenshots yourself. Keep diagnosis, acceptance and publishing in the parent. Keep straightforward one-step lookups local. Delegate a settled change and its checks together, even across just two files."
 const recoveryHint = "An earlier worker reached its limit or failed. Check partial results first. For independent work, reassess delegation now. If permitted, hand only one smaller missing unit to a fresh foreground router-executor. Do not repeat completed actions. If the same unit fails again, take over or report the blocker."
-const writeHint = "Execution checkpoint. If the change and checks are settled and delegation is permitted, use a fresh foreground router-executor for a small unit now. Give exact paths, edits, completed work and a targeted test. For a trivial edit, unresolved judgment or unavailable delegation, continue directly on the next reply within the user's permissions."
+const writeHint = "Execution checkpoint. If authorized, call a foreground router-executor now for these edits and the targeted checks. Give exact paths, changes and the build or test command. A small patch is still suitable for delegation. Keep diagnosis, acceptance and publishing in the parent. If delegation is forbidden, unavailable or blocked, explain why and proceed within the original permissions."
+const retryHint = "These writes repeat a paused change. Use Agent with router-executor for the exact edits and targeted checks before continuing. Verify its result. If delegation is unavailable, forbidden or blocked, explain the constraint and proceed within the original permissions. Do not switch tools to bypass the checkpoint."
 
 func workerWarning(c *CooperationTrace) string {
 	used, limit := c.ExecutorRequests, c.ExecutorLimit
@@ -55,12 +56,19 @@ func (g *Gateway) trackExecutionCall(r Record, tool string) bool {
 	case "executor":
 		return r.Class == "subagent" && (tool == "SubagentHandback" || workerWarning(r.Cooperation) != "")
 	case "coordinator":
-		if g.Config.Cooperation.ExecutionCheckpoint == "off" || r.Actual != "high" ||
-			r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable ||
-			r.Cooperation.Stage == "delivery" {
+		if g.Config.Cooperation.CheckpointMode() == "off" {
 			return false
 		}
-		return tool == "Edit" || tool == "Write" || tool == "ToolSearch" || tool == "ExitPlanMode" || questionReviewTool(tool)
+		if tool == "Bash" && len(r.Decision.Reasons) > 0 && r.Decision.Reasons[0] == stepCheck {
+			return true
+		}
+		if r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable || r.Cooperation.Stage == "delivery" {
+			return false
+		}
+		if tool == "Edit" || tool == "Write" {
+			return r.Actual == "high" || r.Cooperation.Stage == "direct"
+		}
+		return r.Actual == "high" && (tool == "ToolSearch" || tool == "ExitPlanMode" || questionReviewTool(tool))
 	}
 	return false
 }
@@ -142,11 +150,24 @@ func (s *Store) executionSignal(e batchEvent, mode string) (string, bool, error)
 		hint, err := s.workerHint(e, r)
 		return hint, false, err
 	}
-	if mode == "off" || r.Cooperation.Role != "coordinator" || r.Actual != "high" ||
+	if mode == "off" || r.Cooperation.Role != "coordinator" ||
 		r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable {
 		return "", false, nil
 	}
+	if r.Actual == "low" {
+		// A direct Flash edit still needs a check and subsequent review.
+		// Only high-tier writes can trigger a delegation pause.
+		if r.Cooperation.Stage == "direct" && (e.Tool == "Edit" || e.Tool == "Write") {
+			return "", false, s.markDirectWrite(r.ID, e)
+		}
+		return "", false, nil
+	}
 	return s.coordinatorCheckpoint(e, r, root, mode)
+}
+
+func (s *Store) markDirectWrite(request string, e batchEvent) error {
+	_, err := s.db.Exec("UPDATE execution_calls SET signal='direct' WHERE request=? AND call=? AND tool=? AND signal=''", request, e.Call, e.Tool)
+	return err
 }
 
 func (s *Store) workerHint(e batchEvent, r Record) (string, error) {
@@ -185,16 +206,19 @@ func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string)
 	if err != nil {
 		return "", false, err
 	}
-	stage, hint, action := "plan", planHint, "suggest"
+	stage, hint := "plan", planHint
 	switch {
 	case failed || r.Cooperation.Followup == "blocked" || r.Cooperation.Followup == "budget_exhausted":
 		stage, hint = "recovery", recoveryHint
 	case active || r.Cooperation.Followup != "":
 		return "", false, nil
 	case e.Tool == "Edit" || e.Tool == "Write":
-		stage, hint = "write", writeHint
 		if mode == "handoff" {
-			action = "handoff"
+			return s.writeCheckpoint(e, r, root)
+		}
+		stage, hint = "write", writeHint
+		if err := s.markDirectWrite(r.ID, e); err != nil {
+			return "", false, err
 		}
 	case e.Tool == "ExitPlanMode":
 		stage = "plan_exit"
@@ -202,23 +226,14 @@ func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string)
 		hint = "This new text-only task looks suitable for Flash. " + planHint
 	}
 	result, err := s.db.Exec(`INSERT INTO execution_signals(session,prompt,stage,request,call,action)
-		VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, e.Session, root, stage, r.ID, e.Call, action)
+		VALUES(?,?,?,?,?,'suggest') ON CONFLICT DO NOTHING`, e.Session, root, stage, r.ID, e.Call)
 	if err != nil {
 		return "", false, err
 	}
-	if action == "suggest" {
-		if n, err := result.RowsAffected(); err != nil || n == 0 {
-			return "", false, err
-		}
-		return hint, false, nil
-	}
-	// Pause all writes emitted together; never repeat the pause on a new reply.
-	var sameReply bool
-	err = s.db.QueryRow("SELECT request=? AND action='handoff' FROM execution_signals WHERE session=? AND prompt=? AND stage=?", r.ID, e.Session, root, stage).Scan(&sameReply)
-	if err != nil || !sameReply {
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return "", false, err
 	}
-	return hint, true, nil
+	return hint, false, nil
 }
 
 // A hard stop may have no subsequent SubagentStop. Surface the real failure

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "long-session-v1"
+const RoutingVersion = "execution-step-v1"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -109,6 +109,16 @@ func Rule(r Request) (string, string, float64) {
 	if coordinator && r.CooperationDelegated {
 		return "high", "cooperation_coordination", 1
 	}
+	if coordinator && r.ExecutionStep != "" {
+		switch r.ExecutionStep {
+		case stepHandoff, stepRetry:
+			return "high", r.ExecutionStep, 1
+		case stepCheck:
+			return "low", r.ExecutionStep, 0.8
+		case stepReview:
+			return "high", r.ExecutionStep, 0.9
+		}
+	}
 	return directRule(r)
 }
 
@@ -123,8 +133,14 @@ func directRule(r Request) (string, string, float64) {
 	// A bounded identifier lookup may mention the architecture it searches.
 	// It is not a design request. Do not apply this exception to background
 	// prompts (which may include security/permission checks) or compaction.
-	if (r.RequestClass == "" || r.RequestClass == "main" || r.RequestClass == "subagent") && isLookupTask(text) {
-		return "low", "lookup_task_rule", 0.8
+	if r.RequestClass == "" || r.RequestClass == "main" || r.RequestClass == "subagent" {
+		if scopedArchitectureEdit(text) {
+			// Keep the original task intact for the model classifier.
+			return "", "uncertain", 0
+		}
+		if isLookupTask(text) {
+			return "low", "lookup_task_rule", 0.8
+		}
 	}
 	if complexWords.MatchString(text) || containsCJKTerm(text, complexCJK) || explicitAnalysis.MatchString(text) {
 		return "high", "complexity_rule", 0.85

@@ -34,6 +34,7 @@ type Request struct {
 	KeepLowReviewHistory bool
 	CurrentUserText      string
 	CooperationFollowup  string
+	ExecutionStep        string
 	Raw                  []byte
 	Fields               map[string]json.RawMessage
 	Messages             []struct {
@@ -417,14 +418,15 @@ func ReplaceModel(raw []byte, model string) ([]byte, error) {
 	return out, nil
 }
 func (r Request) ToolFailureCount() int {
-	if len(r.Messages) == 0 {
+	end := r.toolResultEnd()
+	if end < 0 {
 		return 0
 	}
 	var blocks []struct {
 		Type    string `json:"type"`
 		IsError bool   `json:"is_error"`
 	}
-	json.Unmarshal(r.Messages[len(r.Messages)-1].Content, &blocks)
+	json.Unmarshal(r.Messages[end].Content, &blocks)
 	n := 0
 	for _, b := range blocks {
 		if b.Type == "tool_result" && b.IsError {

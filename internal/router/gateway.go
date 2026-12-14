@@ -159,7 +159,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "long-session-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "execution-step-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -298,6 +298,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		rec.AuxiliaryOrigin = origin
 		rec.Decision = g.workerAuxiliaryDecision(req, origin)
 	} else {
+		if req.CooperationRole == "coordinator" && g.Config.Cooperation.CheckpointMode() != "off" {
+			req.ExecutionStep = g.Store.executionStep(req, rec)
+		}
 		tier, reason, confidence := Rule(req)
 		classified := false
 		skip := classifierSkip(g.Config, req, b, tier)
@@ -324,7 +327,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			}
 			// Other fresh signals (failed tools, images, explicit complexity or a
 			// delegated next step) keep their own recommendation on later turns.
-			reused = !classified && questionReview != nil && questionReview.Reason != "pending" &&
+			reused = !classified && req.ExecutionStep == "" && questionReview != nil && questionReview.Reason != "pending" &&
 				skip == "protected_history_requires_same_model" && !req.CooperationDelegated && (tier == "" || tier == "low")
 			if classified || reused {
 				tier, reason, confidence = questionReview.Tier, questionReview.Reason, questionReview.Confidence

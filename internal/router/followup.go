@@ -283,6 +283,12 @@ type deliveryBlock struct {
 // Only a contiguous, successful tool round qualifies. New user instructions,
 // unrelated tools, partial replies and compacted history require a fresh decision.
 func (r Request) returnedTools(end int) map[string]string {
+	return r.toolRound(end, false)
+}
+
+// The write checkpoint itself produces tool errors. Only its locally
+// verified denials can be treated as handoffs. Receipts still require success.
+func (r Request) toolRound(end int, includeErrors bool) map[string]string {
 	if end < 1 || r.Messages[end].Role != "user" || r.Messages[end-1].Role != "assistant" {
 		return nil
 	}
@@ -306,7 +312,7 @@ func (r Request) returnedTools(end int) map[string]string {
 				continue
 			}
 		}
-		if result.Type != "tool_result" || result.Error || tools[result.ResultID] == "" || received[result.ResultID] {
+		if result.Type != "tool_result" || (result.Error && !includeErrors) || tools[result.ResultID] == "" || received[result.ResultID] {
 			return nil
 		}
 		received[result.ResultID] = true

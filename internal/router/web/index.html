@@ -239,7 +239,7 @@ const cooperationOutcomes={running:'执行中 / 尚未回报',completed:'执行�
 const followupLabels={judgment:'后续仍需分析或验收',running:'仍有子代理运行中',needs_design:'执行方交回待决事项',changes_required:'验收要求修改',blocked:'子任务受阻',unstructured:'子任务回报无法识别',unresolved_report:'回报缺少检查或仍有待解决事项',missing_report:'缺少子任务状态',unexpected_result:'回报与预定收尾步骤不符',unconfirmed_step:'本轮没有匹配的交接计划',tool_error:'本轮工具执行失败',content_capability:'本轮内容需要高级档能力'};
 cooperationOutcomes.budget_exhausted='已达执行预算上限';
 followupLabels.budget_exhausted='执行预算已用完，需检查部分成果';
-const checkpointLabels={plan_suggest:'已提示按计划拆分执行',plan_exit_suggest:'已提示检查方案交接',write_suggest:'首次写入已提示委派',write_handoff:'首次写入已暂停并提示交接',recovery_suggest:'失败后已提示核对进度并缩小任务'};
+const checkpointLabels={plan_suggest:'已提示按计划拆分执行',plan_exit_suggest:'已提示检查方案交接',write_suggest:'首次写入已提示委派',write_handoff:'首次写入已暂停并提示交接',write_retry_handoff:'原样重试写入，已再次提示交接',recovery_suggest:'失败后已提示核对进度并缩小任务'};
 function delegationCheckText(task){
  const states={probe:'已观察到首批工具调用',suggest:'已提示委派，工具可继续执行',handoff:'已暂停同一模型回复中的新批次并提示委派',review_hint:'已提醒仅在口径或证据存疑时复核，工具可继续执行',no_agent:'未提供 Agent 工具，主会话可继续'};
  const checks=(task.batch_checks||[]).map(c=>(c.tier==='low'?'低档':'高级档')+' · '+c.tool+' · '+(states[c.state]||c.state)+(c.continued?' · 后续已观察到主会话再次调用':''));
@@ -458,7 +458,7 @@ for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev
  $(kind+'-next').onclick=()=>{paging[kind].page=Math.min(paging[kind].total_pages,paging[kind].page+1);change()};renderPager(kind);
 }
 
-const cooperationReasons={auxiliary_worker_history:'后台请求沿用已核实的子代理历史模型',reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
+const cooperationReasons={cooperation_write_handoff:'写入已暂停，主模型安排执行',cooperation_write_retry:'重复写入已暂停，主模型处理交接',cooperation_check_edits:'范围明确的修改已写入，建议低档执行检查',cooperation_review_checks:'写入后的命令已返回，主模型复核结果',auxiliary_worker_history:'后台请求沿用已核实的子代理历史模型',reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
 function renderUsage(){
  const scope=summaryData?.usage_scopes?.[$('usage-scope').value];if(!scope)return;
  $('usage-rows').replaceChildren();
