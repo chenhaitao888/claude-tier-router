@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "text-followup-v1"
+const RoutingVersion = "main-origin-v1"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`

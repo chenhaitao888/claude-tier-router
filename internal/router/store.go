@@ -22,6 +22,9 @@ type Record struct {
 	Prompt               string                `json:"prompt_id"`
 	Agent                string                `json:"agent_id"`
 	AuxiliaryOrigin      string                `json:"auxiliary_origin,omitempty"`
+	HistoryProviderID    string                `json:"history_provider_id,omitempty"`
+	RestoredTier         string                `json:"restored_history_tier,omitempty"`
+	OriginRequestID      string                `json:"history_origin_request_id,omitempty"`
 	ReviewerHandback     string                `json:"reviewer_handback_agent_id,omitempty"`
 	Class                string                `json:"request_class"`
 	Started              time.Time             `json:"started_at"`

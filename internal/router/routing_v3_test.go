@@ -155,7 +155,8 @@ func TestProtectedHistorySkipsClassifierAndCleanBoundaryUnlocks(t *testing.T) {
 	if rr.Code != 200 || rows[0].Actual != "low" || !rows[0].Decision.SwitchAllowed {
 		t.Fatal("clean boundary stayed locked")
 	}
-	// Restart/resume has no in-memory origin; reject before either paid call.
+	// The fixture reported test-opus even on the low dispatch. With
+	// conflicting history, a cold branch must still reject before either call.
 	g.Engine = NewEngine()
 	before := calls.Load()
 	rr = httptest.NewRecorder()

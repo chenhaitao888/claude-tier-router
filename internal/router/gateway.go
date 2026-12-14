@@ -159,7 +159,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "text-followup-v1", "flash_followups": g.Config.Cooperation.FlashFollowups, "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "main-origin-v1", "flash_followups": g.Config.Cooperation.FlashFollowups, "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -301,15 +301,26 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		if req.CooperationRole == "coordinator" && g.Config.Cooperation.CheckpointMode() != "off" {
 			req.ExecutionStep = g.Store.executionStep(req, rec)
 		}
+		lockedReview := req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && g.Config.lockedReviewEnabled()
+		if b.Current == "" && lockedReview && req.CooperationDelegated && !req.ExecutorReturned {
+			// An independent reviewer does not own the main conversation.
+			// Restore the review lock before checking for a coordination override.
+			prior, err := g.Store.questionReview(rec.Session, rec.Prompt)
+			if err != nil {
+				g.logError("could not verify prior review for resumed conversation")
+			}
+			req.KeepLowReviewHistory = err != nil || (prior.needsReviewer() && !prior.HighParent)
+		}
+		decisionBranch := g.mainDecisionBranch(httpReq.Context(), req, &rec, b)
 		tier, reason, confidence := Rule(req)
 		classified := false
-		skip := classifierSkip(g.Config, req, b, tier)
+		skip := classifierSkip(g.Config, req, decisionBranch, tier)
 		var questionReview, freshAssessment *QuestionReview
 		reused := false
-		if req.CooperationRole == "coordinator" && b.Current == "high" && skip != "" {
+		if req.CooperationRole == "coordinator" && decisionBranch.Current == "high" && skip != "" {
 			freshAssessment = g.assessHighParent(httpReq.Context(), req, &rec)
 		}
-		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
+		if lockedReview && decisionBranch.Current == "low" {
 			if skip == "protected_history_requires_same_model" {
 				questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, false)
 			} else {
@@ -323,7 +334,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 				// not trigger the ordinary thinking override on this parent.
 				// An executor's return is ordinary coordination and still may.
 				req.KeepLowReviewHistory = true
-				skip = classifierSkip(g.Config, req, b, tier)
+				skip = classifierSkip(g.Config, req, decisionBranch, tier)
 			}
 			// Other fresh signals (failed tools, images, explicit complexity or a
 			// delegated next step) keep their own recommendation on later turns.
@@ -337,7 +348,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			tier, reason, confidence = g.classify(httpReq.Context(), rec, req)
 			classified = true
 		}
-		rec.Decision = Decide(g.Config, req, b, tier, reason, confidence)
+		rec.Decision = Decide(g.Config, req, decisionBranch, tier, reason, confidence)
 		rec.Decision.ClassifierSkipReason = skip
 		if classified {
 			rec.Decision.Classifier = "low_model"
@@ -387,6 +398,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	rec.Actual = rec.Decision.Selected
 	p := g.Config.Provider(rec.Actual)
 	rec.Model = p.Model
+	if rec.Class == "main" && rec.Agent == "" {
+		rec.HistoryProviderID = p.historyIdentity()
+	}
 	rec.PricedAt = time.Now()
 	rec.Prices, rec.PricePeriod = p.Prices.At(rec.PricedAt)
 	outgoing, err := ReplaceModel(body, p.Model)

@@ -122,7 +122,7 @@ def run_case(case):
             else:
                 state["main"] += 1
                 n = state["main"]
-                if followup:
+                if followup or case == "restart-resume":
                     if n == 1:
                         content, stop = text("P0: 46, P1: 60, P2: 3.")
                         content.insert(0, {"type": "thinking", "thinking": "Synthetic plan.", "signature": "fixture-signature"})
@@ -216,6 +216,10 @@ def run_case(case):
     for key in ("high", "low"):
         config[key].update(base_url="http://127.0.0.1:" + str(server.server_port), model="fixture-" + key, api_key="fixture-local", context_tokens=1000000, prices=None)
     config["policy"]["allow_text_switch"] = True
+    if case == "restart-resume":
+        # A different reported model can make Claude drop thinking on resume.
+        # Match the client alias so this case actually exercises the history lock.
+        config["high"]["model"] = "router-coordinator"
     if case == "lookup":
         config["cooperation"]["max_executor_requests"] = 2
     if case in ("batch", "batch-low"):
@@ -237,6 +241,14 @@ def run_case(case):
     args = [str(REPO / "bin/router"), "claude", "-config", str(path), "-cooperate", "--", "-p", question, "--tools", "Agent,Read,Write,Edit,Bash", "--allowedTools", "Agent,Read,Write,Edit,Bash(go test*)", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--output-format", "stream-json", "--verbose", "--debug-file", str(root / "debug.log")]
     proc = None
     try:
+        if case == "restart-resume":
+            # Start a real signed conversation and keep only its transcript and ledger.
+            subprocess.run(args, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=55)
+            with sqlite3.connect(root / "router.db") as db:
+                session, = db.execute("SELECT session FROM records WHERE kind='inference' AND json_extract(payload,'$.request_class')='main'").fetchone()
+            subprocess.run([args[0], "stop", "-config", str(path)], env=env, capture_output=True, check=True, timeout=10)
+            args[args.index(question)] = "请简要复述上次的结论，先不要改文件。"
+            args.extend(["--resume", session])
         if locked or followup:
             args.remove(question)
             args.extend(["--input-format", "stream-json"])
@@ -260,7 +272,7 @@ def run_case(case):
                 _, err = proc.communicate(user_message(second), timeout=55)
                 out = (root / "first-turn.jsonl").read_bytes()
         else:
-            proc = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            proc = subprocess.Popen(args, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             try:
                 out, err = proc.communicate(timeout=55)
             except subprocess.TimeoutExpired:
@@ -273,6 +285,17 @@ def run_case(case):
         (root / "records.json").write_text(json.dumps(records, indent=2))
         (root / "runs.json").write_text(json.dumps(runs, indent=2))
         assert proc.returncode == 0, str(root)
+        if case == "restart-resume":
+            mains = [r for r in records if r["kind"] == "inference" and r["request_class"] == "main"]
+            assert len(mains) == 2 and state.get("signed_parent"), (str(root), state)
+            first, resumed = mains
+            assert first["run_id"] != resumed["run_id"] and first["session_id"] == resumed["session_id"], str(root)
+            assert resumed["restored_history_tier"] == resumed["actual_tier"] == first["actual_tier"] == "high", str(root)
+            assert resumed["decision"]["switch_blocked_reason"] == "protected_history_requires_same_model", str(root)
+            assert resumed["history_origin_request_id"] == first["id"] and resumed["http_status"] == 200, str(root)
+            assert b"Parent fixture answer" in out, str(root)
+            print(json.dumps({"case": case, "passed": True, "restored": resumed["restored_history_tier"]}), flush=True)
+            return
         if followup:
             mains = [r for r in records if r["kind"] == "inference" and r["request_class"] == "main"]
             expected = ["high", "low"] if case == "flash-followup" else ["high", "low", "high"]
@@ -345,5 +368,5 @@ def run_case(case):
 if __name__ == "__main__":
     if not shutil.which("claude") or not (REPO / "bin/router").exists():
         raise SystemExit("Install Claude Code and build bin/router first")
-    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "first-write", "locked-review", "locked-stop", "flash-followup", "flash-fallback"):
+    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "first-write", "locked-review", "locked-stop", "flash-followup", "flash-fallback", "restart-resume"):
         run_case(case_name)
