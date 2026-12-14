@@ -159,7 +159,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "execution-step-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "text-followup-v1", "flash_followups": g.Config.Cooperation.FlashFollowups, "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -304,10 +304,10 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		tier, reason, confidence := Rule(req)
 		classified := false
 		skip := classifierSkip(g.Config, req, b, tier)
-		var questionReview *QuestionReview
+		var questionReview, freshAssessment *QuestionReview
 		reused := false
 		if req.CooperationRole == "coordinator" && b.Current == "high" && skip != "" {
-			g.assessHighParent(httpReq.Context(), req, &rec)
+			freshAssessment = g.assessHighParent(httpReq.Context(), req, &rec)
 		}
 		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
 			if skip == "protected_history_requires_same_model" {
@@ -338,7 +338,6 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			classified = true
 		}
 		rec.Decision = Decide(g.Config, req, b, tier, reason, confidence)
-		g.observeJev(req, rec.ID, tier, reason, classified)
 		rec.Decision.ClassifierSkipReason = skip
 		if classified {
 			rec.Decision.Classifier = "low_model"
@@ -357,6 +356,15 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		if rec.Cooperation != nil && rec.Decision.Selected == "low" && !req.CooperationDelegated {
 			rec.Cooperation.Stage = "direct"
 		}
+		if freshAssessment != nil && rec.Decision.Error == "" && rec.Decision.Selected == "high" {
+			if g.tryTextFollowup(w, httpReq, req, &rec, freshAssessment) {
+				return
+			}
+			// A declined attempt has its own record. Keep the original
+			// request and protected branch for the parent dispatch.
+			id, started = rec.ID, rec.Started
+		}
+		g.observeJev(req, rec.ID, tier, reason, classified)
 	}
 	if rec.Decision.Error != "" {
 		status, kind, message := decisionAPIError(rec.Decision)

@@ -121,7 +121,10 @@ func (g *Gateway) observeJev(r Request, id, tier, reason string, classified bool
 	source := "flash"
 	if !classified {
 		switch reason {
-		case stepHandoff, stepRetry, stepCheck, stepReview, "simple_task_rule", "lookup_task_rule", "complexity_rule", "tool_error_signal", "cooperation_coordination", "reviewer_handback_coordination", "cooperation_format_results", "cooperation_write_approved":
+		case "isolated_fact", "isolated_recap", "summary_requires_judgment",
+			stepReadHandoff, stepHandoff, stepRetry, stepCheck, stepReview,
+			"simple_task_rule", "lookup_task_rule", "complexity_rule", "tool_error_signal",
+			"cooperation_coordination", "reviewer_handback_coordination", "cooperation_format_results", "cooperation_write_approved":
 		default:
 			return
 		}

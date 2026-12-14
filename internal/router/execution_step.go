@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	stepHandoff = "cooperation_write_handoff"
-	stepRetry   = "cooperation_write_retry"
-	stepCheck   = "cooperation_check_edits"
-	stepReview  = "cooperation_review_checks"
+	stepReadHandoff = "cooperation_read_handoff"
+	stepHandoff     = "cooperation_write_handoff"
+	stepRetry       = "cooperation_write_retry"
+	stepCheck       = "cooperation_check_edits"
+	stepReview      = "cooperation_review_checks"
 )
 
 // Scope nouns in a bounded edit do not establish a design task. Keep an
@@ -65,7 +66,7 @@ func (s *Store) executionStep(req Request, rec Record) string {
 		return ""
 	}
 	for _, tool := range tools {
-		if tool != "Edit" && tool != "Write" && tool != "Bash" {
+		if tool != "Edit" && tool != "Write" && tool != "Bash" && !readTool(tool) {
 			return ""
 		}
 	}
@@ -95,6 +96,8 @@ func (s *Store) executionStep(req Request, rec Record) string {
 			candidate = stepReview
 		case tool == "Bash":
 			return ""
+		case signal == "read_pause" && readTool(tool):
+			candidate = stepReadHandoff
 		case strings.HasPrefix(signal, "paused:"):
 			candidate = stepHandoff
 		case signal == "retry":
@@ -116,7 +119,7 @@ func (s *Store) executionStep(req Request, rec Record) string {
 	// A local denial and the client's result must agree for every call.
 	// A successful sibling may already have changed a file.
 	failures := req.ToolFailureCount()
-	if step == stepHandoff || step == stepRetry {
+	if step == stepHandoff || step == stepRetry || step == stepReadHandoff {
 		if failures != count {
 			return ""
 		}

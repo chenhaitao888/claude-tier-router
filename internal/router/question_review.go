@@ -108,19 +108,24 @@ func (g *Gateway) reassessLockedQuestion(ctx context.Context, req Request, rec R
 
 // Preserve the high parent, including any earlier media. Only a fresh
 // text-only question can be offered to a new, isolated execution worker.
-func (g *Gateway) assessHighParent(ctx context.Context, req Request, rec *Record) {
+func (g *Gateway) assessHighParent(ctx context.Context, req Request, rec *Record) *QuestionReview {
 	if !g.Config.lockedReviewEnabled() || !req.HasHistory ||
 		(!req.Protected && !req.ComplexContent && g.Config.Policy.AllowTextSwitch) ||
 		req.CooperationDelegated || req.PendingHandback || req.ReviewerHandback != "" ||
 		req.ProtectHandbackHistory || len(req.ContinuationCalls) != 0 {
-		return
+		return nil
 	}
 	q, fresh := g.reassessLockedQuestion(ctx, req, *rec, true)
 	if q == nil || !q.HighParent {
-		return
+		return nil
 	}
 	rec.Cooperation.TextAssessment = q.Reason
 	rec.Cooperation.HistoricalMedia = q.HistoryMedia || (fresh && req.ComplexContent)
+	rec.Cooperation.LookupEligible = q.Tier == "low" && q.Confidence >= lookupConfidence && factualFollowup(req.Text)
+	if !fresh {
+		return nil
+	}
+	return q
 }
 
 func isNewQuestionText(text string) bool {

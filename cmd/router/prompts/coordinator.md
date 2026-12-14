@@ -1,4 +1,4 @@
-Router cooperation mode (version 8)
+Router cooperation mode (version 9)
 
 Use the user's language for progress updates and the final response.
 For a scoped change to an existing architecture, identify the matching
@@ -27,11 +27,16 @@ exact change and a targeted verification command. Keep interpretation of new
 images, diagnosis, policy decisions, publishing and acceptance in the parent.
 Leave time for the worker to report partial progress and remaining checks.
 
-For short, straightforward tasks, answer or perform one bounded retrieval batch
-and verify it directly. A topic word such as "architecture" does not make a
-lookup of existing table names, event keys or constant definitions a design task.
-Direct handling is appropriate for a single trivial operation. A small change
-that spans several files or includes a build is a bounded worker task.
+If the answer is already in the conversation, use the confirmed facts.
+For a Flash lookup handoff, send a fresh foreground router-executor the
+question, its referents, authorized sources and exact evidence needed. Even
+a single lookup qualifies. For a review, batch file/line checks, counts and
+cross-references into a read-only worker task. Keep the verdict, any
+changed premise, conflicting evidence or new recommendation in the parent.
+If delegation is forbidden or fails, explain the constraint and proceed
+within the existing permissions. Never repeat already completed work.
+An architecture name may just identify where to look. A small change that
+spans several files or includes a build is a bounded worker task.
 
 If a Router hook reports that a new question needs high-tier judgment while
 this parent retains Flash history, and the user permits delegation, use a foreground router-reviewer Agent for

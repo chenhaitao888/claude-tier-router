@@ -28,6 +28,8 @@ type CooperationTrace struct {
 	ExecutorRequests     int    `json:"executor_requests,omitempty"`
 	ExecutorLimit        int    `json:"executor_limit,omitempty"`
 	TextAssessment       string `json:"text_assessment,omitempty"`
+	TextAnswer           string `json:"text_answer,omitempty"`
+	LookupEligible       bool   `json:"lookup_eligible,omitempty"`
 	HistoricalMedia      bool   `json:"historical_media,omitempty"`
 }
 type CooperationRun struct {

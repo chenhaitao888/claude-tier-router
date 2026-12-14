@@ -86,6 +86,7 @@ func (s *Store) SaveTaskLabel(label TaskLabel, replace bool) error {
 
 type taskKey struct{ Session, Prompt string }
 type TaskSummary struct {
+	TextAnswer         string                       `json:"text_answer,omitempty"`
 	QuestionReview     *QuestionReview              `json:"question_review,omitempty"`
 	ContinuationCount  int                          `json:"continuation_count,omitempty"`
 	BatchChecks        []BatchCheck                 `json:"batch_checks,omitempty"`
@@ -214,6 +215,9 @@ func (s *Store) allTasks(c Config) (TaskList, error) {
 		if requestKey != key && continuations[requestKey] == "" {
 			g.ContinuationCount++
 			continuations[requestKey] = root
+		}
+		if r.Cooperation != nil && r.Cooperation.TextAnswer != "" && r.CostStatus != "in_progress" {
+			g.TextAnswer = r.Cooperation.TextAnswer
 		}
 		g.Requests++
 		isMain := r.Class != "auxiliary" && r.Class != "compaction"

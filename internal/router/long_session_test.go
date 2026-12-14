@@ -202,7 +202,7 @@ func TestLongSessionConcurrentCheckpoint(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			hint, _, err := s.executionSignal(e, "suggest")
+			hint, _, err := s.executionSignal(e, g.Config.Cooperation)
 			if err != nil {
 				t.Error(err)
 			}

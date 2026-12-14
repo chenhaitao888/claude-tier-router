@@ -22,6 +22,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 
 def run_case(case):
     locked = case in ("locked-review", "locked-stop")
+    followup = case in ("flash-followup", "flash-fallback")
     root = pathlib.Path(tempfile.mkdtemp(prefix="router-cooperation-" + case + "-"))
     work = root / "work"
     work.mkdir()
@@ -71,8 +72,20 @@ def run_case(case):
                             return block
                 return {}
 
-            if locked and not cls and "Classify the next coding-agent inference" in str(body.get("system", "")):
-                content, stop = text('{"tier":"high","reason":"complex","confidence":0.95}')
+            if (locked or followup) and not cls and "Classify the next coding-agent inference" in str(body.get("system", "")):
+                if followup:
+                    content, stop = text('{"tier":"low","reason":"simple","confidence":0.95}')
+                else:
+                    content, stop = text('{"tier":"high","reason":"complex","confidence":0.95}')
+            elif followup and not cls and body["model"] == "fixture-low":
+                projected = json.loads(body["messages"][0]["content"])
+                state["isolated"] = (projected["operation"] == "fact" and not body.get("tools")
+                                     and "fixture-signature" not in json.dumps(body)
+                                     and "P1: 60" in json.dumps(projected))
+                if case == "flash-followup":
+                    content, stop = text('{"status":"answer","answer":"Flash fixture answer: P1 60, P2 3."}')
+                else:
+                    content, stop = text('{"status":"need_context"}')
             elif cls in ("auxiliary", "compaction"):
                 content, stop = text("OK")
             elif agent and body["model"] == "fixture-low":
@@ -109,7 +122,14 @@ def run_case(case):
             else:
                 state["main"] += 1
                 n = state["main"]
-                if locked:
+                if followup:
+                    if n == 1:
+                        content, stop = text("P0: 46, P1: 60, P2: 3.")
+                        content.insert(0, {"type": "thinking", "thinking": "Synthetic plan.", "signature": "fixture-signature"})
+                    else:
+                        state["signed_parent"] = "fixture-signature" in json.dumps(body["messages"])
+                        content, stop = text("Parent fixture answer: P1 60, P2 3.")
+                elif locked:
                     if n == 1:
                         content, stop = text("The fixture function is Add.")
                         content.insert(0, {"type": "thinking", "thinking": "Synthetic initial observation.", "signature": "fixture-signature"})
@@ -202,8 +222,10 @@ def run_case(case):
         config.setdefault("cooperation", {})["batch_tools"] = {"Read": "handoff"}
     if case == "first-write":
         config["cooperation"].update(execution_checkpoint="handoff", batch_tools={"Write": "handoff"})
-    if locked:
+    if locked or followup:
         config["classifier"]["enabled"] = True
+    if followup:
+        config["cooperation"]["flash_followups"] = True
     path = root / "router.json"
     path.write_text(json.dumps(config))
     path.chmod(0o600)
@@ -215,14 +237,15 @@ def run_case(case):
     args = [str(REPO / "bin/router"), "claude", "-config", str(path), "-cooperate", "--", "-p", question, "--tools", "Agent,Read,Write,Edit,Bash", "--allowedTools", "Agent,Read,Write,Edit,Bash(go test*)", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--output-format", "stream-json", "--verbose", "--debug-file", str(root / "debug.log")]
     proc = None
     try:
-        if locked:
+        if locked or followup:
             args.remove(question)
             args.extend(["--input-format", "stream-json"])
             def user_message(text):
                 return (json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode()
             with (root / "first-turn.jsonl").open("w+b") as trace:
                 proc = subprocess.Popen(args, cwd=work, env=env, stdin=subprocess.PIPE, stdout=trace, stderr=subprocess.PIPE, start_new_session=True)
-                proc.stdin.write(user_message("Explain the fixture function."))
+                first = "Analyze the architecture plan." if followup else "Explain the fixture function."
+                proc.stdin.write(user_message(first))
                 proc.stdin.flush()
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline:
@@ -233,7 +256,8 @@ def run_case(case):
                     time.sleep(0.1)
                 else:
                     raise RuntimeError("fixture first turn timed out: " + str(root))
-                _, err = proc.communicate(user_message("Does the added validation call run in series, and how much extra time could it add?"), timeout=55)
+                second = "那剩下两期是什么" if followup else "Does the added validation call run in series, and how much extra time could it add?"
+                _, err = proc.communicate(user_message(second), timeout=55)
                 out = (root / "first-turn.jsonl").read_bytes()
         else:
             proc = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -249,6 +273,19 @@ def run_case(case):
         (root / "records.json").write_text(json.dumps(records, indent=2))
         (root / "runs.json").write_text(json.dumps(runs, indent=2))
         assert proc.returncode == 0, str(root)
+        if followup:
+            mains = [r for r in records if r["kind"] == "inference" and r["request_class"] == "main"]
+            expected = ["high", "low"] if case == "flash-followup" else ["high", "low", "high"]
+            assert [r["actual_tier"] for r in mains] == expected, (str(root), state)
+            assert state.get("isolated") and sum(r["kind"] == "classifier" for r in records) == 1, (str(root), state)
+            assert b"need_context" not in out and b'"status":"answer"' not in out, str(root)
+            if case == "flash-followup":
+                assert b"Flash fixture answer" in out and mains[-1]["cooperation"]["text_answer"] == "fact", str(root)
+            else:
+                assert state.get("signed_parent") and b"Parent fixture answer" in out, str(root)
+                assert mains[-1]["parent_id"] == mains[1]["id"] and mains[-1]["prompt_id"] == mains[1]["prompt_id"], str(root)
+            print(json.dumps({"case": case, "passed": True, "tiers": expected}), flush=True)
+            return
         if locked:
             mains = [r for r in records if r["kind"] == "inference" and (r.get("cooperation") or {}).get("role") == "coordinator"]
             assert len({r["prompt_id"] for r in mains}) == 2, str(root)
@@ -308,5 +345,5 @@ def run_case(case):
 if __name__ == "__main__":
     if not shutil.which("claude") or not (REPO / "bin/router").exists():
         raise SystemExit("Install Claude Code and build bin/router first")
-    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "first-write", "locked-review", "locked-stop"):
+    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "first-write", "locked-review", "locked-stop", "flash-followup", "flash-fallback"):
         run_case(case_name)

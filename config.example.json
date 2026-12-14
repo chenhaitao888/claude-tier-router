@@ -5,7 +5,8 @@
   "cooperation": {
     "enabled": false,
     "max_executor_requests": 30,
-    "execution_checkpoint": "suggest"
+    "execution_checkpoint": "suggest",
+    "flash_followups": false
   },
   "high": {
     "base_url": "https://your-opus-provider.example",

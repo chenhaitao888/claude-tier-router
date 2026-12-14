@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "execution-step-v1"
+const RoutingVersion = "text-followup-v1"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -111,7 +111,7 @@ func Rule(r Request) (string, string, float64) {
 	}
 	if coordinator && r.ExecutionStep != "" {
 		switch r.ExecutionStep {
-		case stepHandoff, stepRetry:
+		case stepHandoff, stepRetry, stepReadHandoff:
 			return "high", r.ExecutionStep, 1
 		case stepCheck:
 			return "low", r.ExecutionStep, 0.8
@@ -144,6 +144,9 @@ func directRule(r Request) (string, string, float64) {
 	}
 	if complexWords.MatchString(text) || containsCJKTerm(text, complexCJK) || explicitAnalysis.MatchString(text) {
 		return "high", "complexity_rule", 0.85
+	}
+	if r.RequestClass == "main" && summaryWithJudgment(text) {
+		return "high", "summary_requires_judgment", 0.9
 	}
 	if len(text) > 0 && utf8.RuneCountInString(text) < 1800 && (simpleWords.MatchString(text) || containsCJKTerm(text, simpleCJK)) {
 		return "low", "simple_task_rule", 0.8
@@ -221,6 +224,10 @@ func Estimate(r Request, p Provider, cached, output int) *float64 {
 	return &cost
 }
 func Decide(c Config, r Request, b *branch, recommend, reason string, confidence float64) Decision {
+	return decideWithParent(c, r, b, recommend, reason, confidence, nil)
+}
+
+func decideWithParent(c Config, r Request, b *branch, recommend, reason string, confidence float64, parent *Decision) Decision {
 	d := Decision{RoutingVersion: RoutingVersion, Recommended: recommend, Confidence: confidence, Reasons: []string{reason}, Classifier: "rules", TaskChars: utf8.RuneCountInString(r.Text), TaskExtraction: r.TaskExtraction, ProtectionReasons: r.ProtectionReasons, CachePredictionVersion: "block-prefix-v4"}
 	_, d.SwitchBlockedReason = historyConstraint(c, r, b)
 	d.SwitchAllowed = d.SwitchBlockedReason == ""
@@ -232,16 +239,23 @@ func Decide(c Config, r Request, b *branch, recommend, reason string, confidence
 		d.Reasons = append(d.Reasons, "uncertain_use_high")
 	}
 	now := time.Now()
-	d.HighCached, d.HighCache = predictCache(r, c.High, b.Cache["high"], b.Shapes["high"], now)
-	d.LowCached, d.LowCache = predictCache(r, c.Low, b.Cache["low"], b.Shapes["low"], now)
-	high, low := c.High, c.Low
-	high.Prices, _ = c.High.Prices.At(now)
-	low.Prices, _ = c.Low.Prices.At(now)
-	d.HighNativeCost = Estimate(r, high, d.HighCached, c.Policy.EstimatedOutputTokens)
-	d.LowNativeCost = Estimate(r, low, d.LowCached, c.Policy.EstimatedOutputTokens)
-	if high.Prices != nil {
-		d.HighCurrency = high.Prices.Currency
+	if parent != nil {
+		// The high-tier alternative retains the full prompt and its cache.
+		d.HighCached, d.HighCache = parent.HighCached, parent.HighCache
+		d.HighNativeCost, d.HighCurrency = parent.HighNativeCost, parent.HighCurrency
+	} else {
+		high := c.High
+		high.Prices, _ = high.Prices.At(now)
+		d.HighCached, d.HighCache = predictCache(r, high, b.Cache["high"], b.Shapes["high"], now)
+		d.HighNativeCost = Estimate(r, high, d.HighCached, c.Policy.EstimatedOutputTokens)
+		if high.Prices != nil {
+			d.HighCurrency = high.Prices.Currency
+		}
 	}
+	d.LowCached, d.LowCache = predictCache(r, c.Low, b.Cache["low"], b.Shapes["low"], now)
+	low := c.Low
+	low.Prices, _ = c.Low.Prices.At(now)
+	d.LowNativeCost = Estimate(r, low, d.LowCached, c.Policy.EstimatedOutputTokens)
 	if low.Prices != nil {
 		d.LowCurrency = low.Prices.Currency
 	}

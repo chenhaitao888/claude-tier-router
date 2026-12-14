@@ -95,6 +95,7 @@ type CooperationConfig struct {
 	Enabled                     bool              `json:"enabled"`
 	MaxExecutorRequests         int               `json:"max_executor_requests,omitempty"`
 	ExecutionCheckpoint         string            `json:"execution_checkpoint,omitempty"`
+	FlashFollowups              bool              `json:"flash_followups,omitempty"`
 	BatchTools                  map[string]string `json:"batch_tools"`
 	DisableLockedQuestionReview bool              `json:"disable_locked_question_review,omitempty"`
 }

@@ -32,7 +32,9 @@ func (s *Store) addExecutionSignals(groups map[taskKey]*TaskSummary, aliases tas
 	return rows.Err()
 }
 
-const planHint = "Reassess this goal independently of past worker failures. Before the next batch, check whether the scope and checks are settled. If so and permitted, use one fresh foreground router-executor for a small text-only task. Give exact files, changes and checks. Extract any necessary facts from old screenshots yourself. Keep diagnosis, acceptance and publishing in the parent. Keep straightforward one-step lookups local. Delegate a settled change and its checks together, even across just two files."
+const planHint = "Reassess this goal independently of past worker failures. Before the next batch, check whether the scope and checks are settled. If so and permitted, use one fresh foreground router-executor for a small text-only task. Give exact files, changes and checks. Extract any necessary facts from old screenshots yourself. Keep diagnosis, acceptance and publishing in the parent. Delegate a settled change and its checks together. For read-only reviews, give a worker the mechanical evidence collection, including source-line checks, counts and table lookups."
+const lookupHint = "This factual follow-up needs retrieval. If permitted, use one foreground router-executor even for a single lookup. Supply the referents from the previous answer and the exact source and fields. Ask for evidence, not new judgments. If unavailable or blocked, proceed within existing permissions."
+const evidenceHint = "Gather the remaining read-only evidence in one bounded foreground router-executor task when permitted. Give paths, line references, counts and checks. Retain the assessment and final verification in the parent. If the source or scope is still unclear, clarify it and continue within the original permissions."
 const recoveryHint = "An earlier worker reached its limit or failed. Check partial results first. For independent work, reassess delegation now. If permitted, hand only one smaller missing unit to a fresh foreground router-executor. Do not repeat completed actions. If the same unit fails again, take over or report the blocker."
 const writeHint = "Execution checkpoint. If authorized, call a foreground router-executor now for these edits and the targeted checks. Give exact paths, changes and the build or test command. A small patch is still suitable for delegation. Keep diagnosis, acceptance and publishing in the parent. If delegation is forbidden, unavailable or blocked, explain why and proceed within the original permissions."
 const retryHint = "These writes repeat a paused change. Use Agent with router-executor for the exact edits and targeted checks before continuing. Verify its result. If delegation is unavailable, forbidden or blocked, explain the constraint and proceed within the original permissions. Do not switch tools to bypass the checkpoint."
@@ -100,7 +102,7 @@ func (g *Gateway) executionHook(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, reply)
 		return
 	}
-	hint, pause, err := g.Store.executionSignal(e, g.Config.Cooperation.CheckpointMode())
+	hint, pause, err := g.Store.executionSignal(e, g.Config.Cooperation)
 	if err != nil {
 		g.logError("execution checkpoint unavailable")
 	} else if hint != "" {
@@ -116,7 +118,7 @@ func (g *Gateway) executionHook(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, reply)
 }
 
-func (s *Store) executionSignal(e batchEvent, mode string) (string, bool, error) {
+func (s *Store) executionSignal(e batchEvent, config CooperationConfig) (string, bool, error) {
 	var root, raw string
 	err := s.db.QueryRow(`SELECT r.root_prompt,r.payload FROM execution_calls c
 		JOIN task_record_roots r ON r.id=c.request AND r.session=c.session
@@ -150,7 +152,7 @@ func (s *Store) executionSignal(e batchEvent, mode string) (string, bool, error)
 		hint, err := s.workerHint(e, r)
 		return hint, false, err
 	}
-	if mode == "off" || r.Cooperation.Role != "coordinator" ||
+	if config.CheckpointMode() == "off" || r.Cooperation.Role != "coordinator" ||
 		r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable {
 		return "", false, nil
 	}
@@ -162,7 +164,7 @@ func (s *Store) executionSignal(e batchEvent, mode string) (string, bool, error)
 		}
 		return "", false, nil
 	}
-	return s.coordinatorCheckpoint(e, r, root, mode)
+	return s.coordinatorCheckpoint(e, r, root, config)
 }
 
 func (s *Store) markDirectWrite(request string, e batchEvent) error {
@@ -192,7 +194,7 @@ func (s *Store) workerHint(e batchEvent, r Record) (string, error) {
 	return fmt.Sprintf("Router executor budget: %d of %d model requests remaining. %s", remaining, r.Cooperation.ExecutorLimit, action), nil
 }
 
-func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string) (string, bool, error) {
+func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root string, config CooperationConfig) (string, bool, error) {
 	// Recovery belongs to an individual question. A failure may justify
 	// replanning that item, never disabling delegation for later questions.
 	var failed, active bool
@@ -213,7 +215,7 @@ func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string)
 	case active || r.Cooperation.Followup != "":
 		return "", false, nil
 	case e.Tool == "Edit" || e.Tool == "Write":
-		if mode == "handoff" {
+		if config.CheckpointMode() == "handoff" {
 			return s.writeCheckpoint(e, r, root)
 		}
 		stage, hint = "write", writeHint
@@ -222,8 +224,17 @@ func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string)
 		}
 	case e.Tool == "ExitPlanMode":
 		stage = "plan_exit"
-	case r.Cooperation.TextAssessment == "classifier_simple":
-		hint = "This new text-only task looks suitable for Flash. " + planHint
+	// An explicit per-tool handoff owns the pause, but the first probe
+	// still gets the existing planning hint.
+	case (readTool(e.Tool) && config.batchMode(e.Tool) != "handoff") || e.Tool == "Bash":
+		if hint, pause, handled, err := s.readCheckpoint(e, r, root, config.CheckpointMode()); handled || err != nil {
+			return hint, pause, err
+		}
+		if r.Cooperation.LookupEligible {
+			hint = lookupHint
+		}
+	case r.Cooperation.LookupEligible:
+		hint = lookupHint
 	}
 	result, err := s.db.Exec(`INSERT INTO execution_signals(session,prompt,stage,request,call,action)
 		VALUES(?,?,?,?,?,'suggest') ON CONFLICT DO NOTHING`, e.Session, root, stage, r.ID, e.Call)
