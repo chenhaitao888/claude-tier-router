@@ -94,13 +94,21 @@ type ClassifierConfig struct {
 type CooperationConfig struct {
 	Enabled                     bool              `json:"enabled"`
 	MaxExecutorRequests         int               `json:"max_executor_requests,omitempty"`
+	ExecutionCheckpoint         string            `json:"execution_checkpoint,omitempty"`
 	BatchTools                  map[string]string `json:"batch_tools"`
 	DisableLockedQuestionReview bool              `json:"disable_locked_question_review,omitempty"`
 }
 
+func (c CooperationConfig) CheckpointMode() string {
+	if c.ExecutionCheckpoint == "" {
+		return "suggest"
+	}
+	return c.ExecutionCheckpoint
+}
+
 func (c CooperationConfig) ExecutorLimit() int {
 	if c.MaxExecutorRequests == 0 {
-		return 12
+		return 30
 	}
 	return c.MaxExecutorRequests
 }
@@ -152,7 +160,12 @@ func (c Config) Validate() error {
 		return err
 	}
 	if c.Cooperation.MaxExecutorRequests < 0 || c.Cooperation.MaxExecutorRequests > 100 {
-		return errors.New("cooperation.max_executor_requests must be between 1 and 100 (or 0 for default 12)")
+		return errors.New("cooperation.max_executor_requests must be between 1 and 100 (or 0 for default 30)")
+	}
+	switch c.Cooperation.ExecutionCheckpoint {
+	case "", "off", "suggest", "handoff":
+	default:
+		return errors.New("cooperation.execution_checkpoint must be off, suggest or handoff")
 	}
 	if err := c.Cooperation.validateBatchTools(); err != nil {
 		return err

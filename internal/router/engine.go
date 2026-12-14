@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "reviewer-handback-v4"
+const RoutingVersion = "long-session-v1"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`

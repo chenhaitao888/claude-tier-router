@@ -94,6 +94,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == "POST" && r.URL.Path == "/api/cooperation/events":
 		g.cooperationEvent(w, r)
+	case r.Method == "POST" && r.URL.Path == ExecutionHookPath:
+		g.executionHook(w, r)
 	case r.Method == "POST" && r.URL.Path == DelegationHookPath:
 		g.delegationHook(w, r)
 	case r.Method == "POST" && r.URL.Path == QuestionReviewHookPath:
@@ -157,7 +159,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "request-attribution-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "long-session-v1", "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -254,7 +256,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	}
 	if req.CooperationRole == "coordinator" {
 		rec.ReviewerHandback = req.ReviewerHandback
-		if len(g.Config.Cooperation.batchTools()) != 0 || g.Config.lockedReviewEnabled() {
+		if len(g.Config.Cooperation.batchTools()) != 0 || g.Config.lockedReviewEnabled() || g.Config.Cooperation.ExecutionCheckpoint != "off" {
 			available := hasAgentTool(req.Fields["tools"])
 			rec.Cooperation.AgentToolAvailable = &available
 		}
@@ -292,14 +294,27 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	}
 	if rec.Cooperation != nil && rec.Cooperation.Role != "coordinator" {
 		rec.Decision = g.cooperationDecision(req, rec, b)
+	} else if origin := g.auxiliaryOrigin(req, rec, b); origin != "" {
+		rec.AuxiliaryOrigin = origin
+		rec.Decision = g.workerAuxiliaryDecision(req, origin)
 	} else {
 		tier, reason, confidence := Rule(req)
 		classified := false
 		skip := classifierSkip(g.Config, req, b, tier)
 		var questionReview *QuestionReview
 		reused := false
+		if req.CooperationRole == "coordinator" && b.Current == "high" && skip != "" {
+			g.assessHighParent(httpReq.Context(), req, &rec)
+		}
 		if req.CooperationRole == "coordinator" && req.Protected && !req.ComplexContent && b.Current == "low" && g.Config.lockedReviewEnabled() {
-			questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, skip)
+			if skip == "protected_history_requires_same_model" {
+				questionReview, classified = g.reassessLockedQuestion(httpReq.Context(), req, rec, false)
+			} else {
+				questionReview, _ = g.Store.questionReview(rec.Session, rec.Prompt)
+			}
+			if questionReview != nil && questionReview.HighParent {
+				questionReview = nil
+			}
 			if questionReview.needsReviewer() && !req.ExecutorReturned {
 				// The reviewer uses its own high-tier branch. Its return must
 				// not trigger the ordinary thinking override on this parent.
@@ -348,6 +363,12 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Router-Request-Id", id)
 		noRetry(w, status)
+		if rec.Error == "cooperation_executor_budget" {
+			w.Header().Set("x-should-retry", "false")
+			if err := g.Store.finishExhaustedExecutor(rec); err != nil {
+				g.logError("failed to record exhausted executor")
+			}
+		}
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}, "router_error": rec.Error, "context_budget": rec.Decision.ContextBudget})
 		return
@@ -410,6 +431,19 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			}
 			if err := g.Store.bindDelegationTool(rec, call, tool); err != nil {
 				g.logError("could not bind delegation tool call to its prompt")
+			}
+		}
+	}
+	if resp.StatusCode == http.StatusOK && rec.Cooperation != nil {
+		previous := obs.observeTool
+		obs.observeTool = func(call, tool string) {
+			if previous != nil {
+				previous(call, tool)
+			}
+			if g.trackExecutionCall(rec, tool) {
+				if err := g.Store.bindExecutionCall(rec, call, tool); err != nil {
+					g.logError("failed to bind execution checkpoint")
+				}
 			}
 		}
 	}
@@ -499,7 +533,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	} else {
 		rec.Error = "response_observation_limit"
 	}
-	if resp.StatusCode == 200 {
+	if resp.StatusCode == 200 && rec.AuxiliaryOrigin == "" {
 		rec.CacheObservation = Observe(b, req, p, rec.Actual, rec.Usage, rec.PricedAt, rec.Complete && rec.Model == p.Model)
 	}
 }

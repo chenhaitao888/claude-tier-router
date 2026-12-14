@@ -237,9 +237,13 @@ const stageNames={coordination:'设计 / 分析 / 统筹',execution:'按方案�
 const delegationLabel=r=>r.cooperation?.delegation_observed===true?'已观察到委派':r.cooperation?.delegation_observed===false?'本次请求前未观察到委派':'';
 const cooperationOutcomes={running:'执行中 / 尚未回报',completed:'执行完成（模型自报）',needs_design:'交回设计',needs_parent_write:'正文已生成，交由主会话写入',blocked:'受阻',passed:'复核通过（模型报告）',changes_required:'要求修改',unstructured:'未识别结构化结果'};
 const followupLabels={judgment:'后续仍需分析或验收',running:'仍有子代理运行中',needs_design:'执行方交回待决事项',changes_required:'验收要求修改',blocked:'子任务受阻',unstructured:'子任务回报无法识别',unresolved_report:'回报缺少检查或仍有待解决事项',missing_report:'缺少子任务状态',unexpected_result:'回报与预定收尾步骤不符',unconfirmed_step:'本轮没有匹配的交接计划',tool_error:'本轮工具执行失败',content_capability:'本轮内容需要高级档能力'};
+cooperationOutcomes.budget_exhausted='已达执行预算上限';
+followupLabels.budget_exhausted='执行预算已用完，需检查部分成果';
+const checkpointLabels={plan_suggest:'已提示按计划拆分执行',plan_exit_suggest:'已提示检查方案交接',write_suggest:'首次写入已提示委派',write_handoff:'首次写入已暂停并提示交接',recovery_suggest:'失败后已提示核对进度并缩小任务'};
 function delegationCheckText(task){
  const states={probe:'已观察到首批工具调用',suggest:'已提示委派，工具可继续执行',handoff:'已暂停同一模型回复中的新批次并提示委派',review_hint:'已提醒仅在口径或证据存疑时复核，工具可继续执行',no_agent:'未提供 Agent 工具，主会话可继续'};
  const checks=(task.batch_checks||[]).map(c=>(c.tier==='low'?'低档':'高级档')+' · '+c.tool+' · '+(states[c.state]||c.state)+(c.continued?' · 后续已观察到主会话再次调用':''));
+ for(const signal of task.execution_signals||[])checks.push(checkpointLabels[signal]||signal);
  if(task.executor_call_failed)checks.push('本问题观察到执行子代理调用失败');
  return checks.length?' '+checks.join('。')+'。':'';
 }
@@ -247,11 +251,21 @@ function questionReviewText(task){
  const q=task.question_review;
  if(!q)return '';
  if(!q.recommended)return ' 新问题已重新检查 · '+(q.reason==='pending'?'等待分类结果':'分类信息不足或调用失败')+'。';
+ if(q.high_parent){
+  const ran=task.cooperation_stages?.execution?.usage?.low?.requests>0;
+  const media=q.historical_media?'历史中含图片或其他复杂内容':'主会话受历史保护';
+  return ' '+media+'，本轮文字单独评估建议'+tier(q.recommended)+'。'+(ran?'已观察到 Flash 执行。':'尚未观察到 Flash 执行。');
+ }
  if(q.recommended==='low')return ' 新问题重新分类建议低档，沿用主会话。';
  const ran=task.cooperation_stages?.review?.usage?.high?.requests>0;
  const started=task.cooperation_runs?.some(run=>run.role==='reviewer');
  const review=ran?'高档复核请求已派发':started?'已启动复核子代理，尚无高档请求':'未观察到高档复核子代理';
  return ' 新问题重新分类建议高级档 · 主会话保留 Flash 历史 · '+review+(q.hinted?' · 工具调用时已提示复核':'')+(q.stop_nudge?' · 收尾时已提示复核':'')+'。';
+}
+function runStatusLabel(run){
+ const state=cooperationOutcomes[run.status]||run.status;
+ if(run.status==='running'&&run.async_status)return '已收到回传，等待结束事件 · '+(cooperationOutcomes[run.async_status]||run.async_status);
+ return state;
 }
 function renderCooperation(current=null){
  const stages=(current?current.cooperation_stages:summaryData?.cooperation?.stages)||{};
@@ -259,7 +273,7 @@ function renderCooperation(current=null){
  stageRows.replaceChildren();
  for(const key of ['coordination','direct','execution','review','delivery','routing']){const s=stages[key];if(!s)continue;const u=s.usage;const tr=document.createElement('tr');cell(tr,stageNames[key]);cell(tr,u.high.requests+' / '+u.low.requests+(s.undispatched_requests?'；未派发 '+s.undispatched_requests:''));cell(tr,pct(u.low.request_share)+' / '+pct(u.low.token_share));cell(tr,u.total_tokens.toLocaleString()+' / '+u.token_requests+' 次完整，'+u.missing_token_requests+' 次不完整');cell(tr,(amounts(s.costs)||'暂无已核算费用')+(s.unknown_cost_requests?'；'+s.unknown_cost_requests+' 次费用未知':''),'why');cell(tr,(s.request_duration_ms/1000).toFixed(2)+'s');stageRows.append(tr)}
  if(current){
-  $('cooperation-agents').replaceChildren();const runs=current.cooperation_runs||[];for(const run of runs){const tr=document.createElement('tr');cell(tr,run.agent_id.slice(0,12)+' / '+(run.role==='executor'?'执行':'验收'));cell(tr,cooperationOutcomes[run.status]||run.status);cell(tr,new Date(run.updated_at).toLocaleString());cell(tr,run.needs_design_reports+' / '+run.changes_required_reports);$('cooperation-agents').append(tr)}
+  $('cooperation-agents').replaceChildren();const runs=current.cooperation_runs||[];for(const run of runs){const tr=document.createElement('tr');cell(tr,run.agent_id.slice(0,12)+' / '+(run.role==='executor'?'执行':'验收'));cell(tr,runStatusLabel(run));cell(tr,new Date(run.updated_at).toLocaleString());cell(tr,run.needs_design_reports+' / '+run.changes_required_reports);$('cooperation-agents').append(tr)}
   $('task-cooperation-summary').textContent=runs.length+' 个已关联子代理；人工验收：'+outcomeLabel(current.feedback?.outcome)+'。这里展示整次提问的协作记录。'+(!runs.length&&!stages.execution&&!stages.review&&(stages.coordination||stages.direct)?' 尚未观察到执行或验收子代理；启用协作模式不等于已经委派，未委派的具体原因无法从账本判断。':'')+delegationCheckText(current)+questionReviewText(current);
  }else{const s=summaryData?.cooperation;const count=Object.keys(stages).length;$('cooperation-summary').textContent=count?'执行子代理 '+s.execution_agents+' 个 · 验收子代理 '+s.review_agents+' 个 · 交回设计 '+s.needs_design_reports+' 次 · 要求修改 '+s.changes_required_reports+' 次 · 观测到继续执行 '+s.observed_resumes+' 次。在“我的问题”中点击问题行的“协作详情”查看各子任务。':'尚无协作记录。使用 router claude -cooperate 启动；普通自动路由仍可照常使用。'}
 }
@@ -339,13 +353,19 @@ function renderTasks(){
  }
  if(focusedKey&&focusedAction)rowButton(focusedKey,focusedAction)?.focus({preventScroll:true});
 }
+function executionLabel(r){
+ const c=r.cooperation;
+ if(c?.executor_limit)return '执行预算 '+c.executor_requests+'/'+c.executor_limit+' · ';
+ if(c?.text_assessment)return (c.historical_media?'仅历史含复杂内容 · ':'')+'当前文字评估 '+(reasons[c.text_assessment]||c.text_assessment)+' · ';
+ return '';
+}
 function renderRecords(records,host){
  const rows=host.querySelector('tbody');
  rows.replaceChildren();
  for(const r of records){
   const tr=document.createElement('tr');const kind=r.kind==='classifier'?'路由分类器':({main:'主请求',subagent:'子代理',auxiliary:'后台辅助',compaction:'上下文压缩'}[r.request_class]||r.request_class||'类别未记录');cell(tr,new Date(r.started_at).toLocaleTimeString()+' / '+kind);const t=r.task_label?{label:r.task_label}:taskFor(r);cell(tr,r.prompt_id?(t?taskName(t):'未命名问题 '+(r.root_prompt_id||r.prompt_id).slice(0,12)):'未关联问题（无问题 ID）','why');
   const td=cell(tr,r.kind==='classifier'?'分类器实际执行：':'推荐 '+tier(r.decision.recommended)+'；实际 ');const badge=document.createElement('span');badge.className='tier '+(r.actual_tier==='low'?'low':'');badge.textContent=tier(r.actual_tier);td.append(badge);
-  cell(tr,(r.cooperation?(stageNames[r.cooperation.stage]||r.cooperation.stage)+' · ':'')+(delegationLabel(r)?delegationLabel(r)+' · ':'')+(followupLabels[r.cooperation?.followup]?followupLabels[r.cooperation.followup]+' · ':'')+(r.decision.reasons||[]).map(x=>cooperationReasons[x]||reasons[x]||x).join(' · '),'why');const estimate=r.retrospective_estimate;const cost=cell(tr,r.cost_amount!=null?money(r.cost_amount,r.cost_currency):r.cost_usd!=null?money(r.cost_usd):estimate?money(estimate.amount,estimate.currency)+' · 历史估算':'未知');cost.title=r.cost_status;
+  cell(tr,executionLabel(r)+(r.cooperation?(stageNames[r.cooperation.stage]||r.cooperation.stage)+' · ':'')+(delegationLabel(r)?delegationLabel(r)+' · ':'')+(followupLabels[r.cooperation?.followup]?followupLabels[r.cooperation.followup]+' · ':'')+(r.decision.reasons||[]).map(x=>cooperationReasons[x]||reasons[x]||x).join(' · '),'why');const estimate=r.retrospective_estimate;const cost=cell(tr,r.cost_amount!=null?money(r.cost_amount,r.cost_currency):r.cost_usd!=null?money(r.cost_usd):estimate?money(estimate.amount,estimate.currency)+' · 历史估算':'未知');cost.title=r.cost_status;
   cell(tr,(r.duration_ms/1000).toFixed(2)+'s');cell(tr,(cooperationReasons[r.error]||reasons[r.error]||r.error)||(r.stop_reason==='max_tokens'?'达到输出上限':r.stop_reason==='model_context_window_exceeded'?'达到上下文上限':r.complete?'传输完整':'进行中'));
   const action=cell(tr,'');const detail=document.createElement('button');detail.className='smallbtn';detail.textContent='详情';detail.onclick=()=>{$('detailText').textContent=JSON.stringify(r,null,2);$('detail').showModal()};action.append(detail);rows.append(tr);
  }
@@ -438,7 +458,7 @@ for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev
  $(kind+'-next').onclick=()=>{paging[kind].page=Math.min(paging[kind].total_pages,paging[kind].page+1);change()};renderPager(kind);
 }
 
-const cooperationReasons={reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
+const cooperationReasons={auxiliary_worker_history:'后台请求沿用已核实的子代理历史模型',reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
 function renderUsage(){
  const scope=summaryData?.usage_scopes?.[$('usage-scope').value];if(!scope)return;
  $('usage-rows').replaceChildren();

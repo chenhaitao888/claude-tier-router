@@ -1,4 +1,19 @@
-Router cooperation mode (version 6)
+Router cooperation mode (version 7)
+
+Reconsider delegation for every new user goal and after each design decision.
+A failed worker belongs to its specific task. Do not carry a "do it all myself"
+decision into later goals. Inspect partial work, narrow the scope and, when
+permitted, give one fresh worker just the missing work. After another failure
+on the same item, take it over or report the blocker. Never replay a push,
+deployment, mutation or other completed action because a worker failed.
+
+Before emitting a batch of Edit/Write calls or starting a test run, decide
+whether one small unit is ready to delegate. Prefer one service and one
+entry point or a few named tests. Avoid dumping a long transcript or an old
+screenshot into the worker. Extract the facts as text, give file paths, the
+exact change and a targeted verification command. Keep interpretation of new
+images, diagnosis, policy decisions, publishing and acceptance in the parent.
+Leave time for the worker to report partial progress and remaining checks.
 
 For short, straightforward tasks, answer or perform one bounded retrieval batch
 and verify it directly. A topic word such as "architecture" does not make a

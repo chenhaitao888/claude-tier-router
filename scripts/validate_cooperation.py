@@ -60,6 +60,16 @@ def run_case(case):
             def text(value):
                 return [{"type": "text", "text": value}], "end_turn"
 
+            def tool_result(number):
+                # Claude may append the hook context after the actual tool result.
+                for msg in body["messages"]:
+                    if msg["role"] != "user" or not isinstance(msg["content"], list):
+                        continue
+                    for block in msg["content"]:
+                        if block.get("type") == "tool_result" and block.get("tool_use_id") == f"fixture_tool_{number}":
+                            return block
+                return {}
+
             if locked and not cls and "Classify the next coding-agent inference" in str(body.get("system", "")):
                 content, stop = text('{"tier":"high","reason":"complex","confidence":0.95}')
             elif cls in ("auxiliary", "compaction"):
@@ -73,9 +83,11 @@ def run_case(case):
                     filename = {"document": "data.csv", "lookup": "tables.csv", "code": "calc.go", "batch": "second.txt"}[case]
                     content, stop = tool("Read", {"file_path": str(work / filename)})
                 elif case == "batch":
-                    state["worker_read"] = "worker-only-evidence" in json.dumps(body["messages"][-1])
+                    result = tool_result(4)
+                    state["worker_read"] = not result.get("is_error") and "worker-only-evidence" in json.dumps(result.get("content"))
                     content, stop = text('{"status":"completed","evidence":["second file read"],"checks":["both inputs accounted for"],"open_questions":[]}')
                 elif case == "lookup":
+                    state["budget_hint"] = "Router executor budget: 1 of 2" in json.dumps(body["messages"])
                     content, stop = text('{"status":"completed","evidence":["tables.csv: inquiry_events, append_events"],"checks":["verified both mappings"],"open_questions":[]}')
                 elif n == 2 and case == "document":
                     content, stop = tool("Write", {"file_path": str(work / "report.md"), "content": "# Report\nRows: 3\nTotal: 6\n"})
@@ -109,26 +121,32 @@ def run_case(case):
                         content, stop = tool("Agent", {"description": "Check the timing judgment", "subagent_type": "router-reviewer", "prompt": "Router-Next: format_results\nReview whether the validation call adds a serial wait. Use the fixture evidence and report limitations.", "run_in_background": False})
                     else:
                         content, stop = text("Done with fixture evidence.")
+                elif case == "first-write":
+                    path = work / "confirmation.txt"
+                    if n == 2:
+                        result = tool_result(1)
+                        state["paused"] = result.get("is_error") and "Execution checkpoint" in json.dumps(result) and not path.exists()
+                    if n <= 2:
+                        content, stop = tool("Write", {"file_path": str(path), "content": "confirmed\n"})
+                    else:
+                        content, stop = text("Fixture write complete.")
                 elif case in ("batch", "batch-low") and n in (1, 2):
                     if n == 2:
-                        state["probe_read"] = "first-probe-evidence" in json.dumps(body["messages"][-1])
+                        result = tool_result(1)
+                        state["probe_read"] = not result.get("is_error") and "first-probe-evidence" in json.dumps(result.get("content"))
+                        if case == "batch":
+                            state["plan_hint"] = "Reassess this goal" in json.dumps(body["messages"])
                     filename = "first.txt" if n == 1 else "second.txt"
                     content, stop = tool("Read", {"file_path": str(work / filename)})
                 elif case == "batch-low":
-                    # Claude may append the hook context as its own system message.
-                    state["parent_read"] = any(
-                        isinstance(block, dict) and block.get("type") == "tool_result"
-                        and block.get("tool_use_id") == "fixture_tool_2" and not block.get("is_error")
-                        and "worker-only-evidence" in json.dumps(block.get("content"))
-                        for msg in body["messages"] if isinstance(msg["content"], list)
-                        for block in msg["content"]
-                    )
+                    result = tool_result(2)
+                    state["parent_read"] = not result.get("is_error") and "worker-only-evidence" in json.dumps(result.get("content"))
                     state["hint_seen"] = "Continue mechanical batches" in json.dumps(body["messages"])
                     content, stop = text("Both files read under the agreed plan.")
                 elif n == 1 or (case == "batch" and n == 3):
                     if case == "batch":
-                        last = json.dumps(body["messages"][-1])
-                        state["parent_denied"] = "router-executor" in last and "worker-only-evidence" not in last
+                        result = tool_result(2)
+                        state["parent_denied"] = result.get("is_error") and "router-executor" in json.dumps(result) and "worker-only-evidence" not in json.dumps(result)
                     plan_for_retrieval = "Router-Next: write_approved" if case == "document" else "Router-Next: format_results"
                     content, stop = tool("Agent", {"description": "Execute bounded fixture contract", "subagent_type": "router-executor", "prompt": ("Router-Next: judgment" if case == "code" else plan_for_retrieval) + "\nExecute the approved fixture plan in " + str(work) + ". Read the input, write the specified artifact and verify it; stop for missing decisions. This is mechanical execution of a concurrency architecture document/code plan, not a new design task.", "run_in_background": False})
                 elif n == 2 and case == "document":
@@ -170,8 +188,12 @@ def run_case(case):
     for key in ("high", "low"):
         config[key].update(base_url="http://127.0.0.1:" + str(server.server_port), model="fixture-" + key, api_key="fixture-local", context_tokens=1000000, prices=None)
     config["policy"]["allow_text_switch"] = True
+    if case == "lookup":
+        config["cooperation"]["max_executor_requests"] = 2
     if case in ("batch", "batch-low"):
         config.setdefault("cooperation", {})["batch_tools"] = {"Read": "handoff"}
+    if case == "first-write":
+        config["cooperation"].update(execution_checkpoint="handoff", batch_tools={"Write": "handoff"})
     if locked:
         config["classifier"]["enabled"] = True
     path = root / "router.json"
@@ -230,8 +252,15 @@ def run_case(case):
             return
         assert records and len({(r["session_id"], r["prompt_id"]) for r in records}) == 1, str(root)
         coordinator = [r for r in records if r["cooperation"]["role"] == "coordinator"]
+        if case == "lookup":
+            assert state.get("budget_hint") and state["execution"] == 2, (str(root), state)
+        if case == "first-write":
+            assert state.get("paused") and len(coordinator) == 3 and not runs, (str(root), state)
+            assert (work / "confirmation.txt").read_text() == "confirmed\n", str(root)
+            print(json.dumps({"case": case, "passed": True, "main": len(coordinator)}), flush=True)
+            return
         if case == "batch":
-            assert all(state.get(key) for key in ("probe_read", "parent_denied", "worker_read")), (str(root), state)
+            assert all(state.get(key) for key in ("plan_hint", "probe_read", "parent_denied", "worker_read")), (str(root), state)
         expected_tiers = {"batch-low": ["low", "low", "low"], "batch": ["high", "high", "high", "low"], "lookup": ["low", "low"], "document": ["high", "low", "low"], "code": ["high", "high", "low"], "needs-design": ["high", "high"]}
         assert [r["actual_tier"] for r in coordinator] == expected_tiers[case], (str(root), [(r["cooperation"], r["decision"]["reasons"]) for r in coordinator])
         assert all(r["actual_tier"] == ("low" if r["cooperation"]["role"] == "executor" else "high") for r in records if r["cooperation"]["role"] != "coordinator"), str(root)
@@ -265,5 +294,5 @@ def run_case(case):
 if __name__ == "__main__":
     if not shutil.which("claude") or not (REPO / "bin/router").exists():
         raise SystemExit("Install Claude Code and build bin/router first")
-    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "locked-review", "locked-stop"):
+    for case_name in ("lookup", "document", "code", "needs-design", "batch", "batch-low", "first-write", "locked-review", "locked-stop"):
         run_case(case_name)

@@ -82,10 +82,10 @@ func (s *Store) reconcileReviewerHandbacks(session, agent string) error {
 }
 
 type handbackMatch struct {
-	origin                   CooperationRun
-	stop                     *CooperationRun
-	root                     string
-	frame, success, inFlight bool
+	origin                           CooperationRun
+	stop                             *CooperationRun
+	root                             string
+	frame, linked, success, inFlight bool
 }
 
 // Use the first main frame and the orphan Stop independently. When two
@@ -97,26 +97,35 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 			AND json_extract(payload,'$.reviewer_handback_agent_id')=?2
 		UNION SELECT prompt FROM cooperation_runs WHERE session=?1 AND agent=?2 AND json_extract(payload,'$.stop_without_start')=1
 	), pending AS (
-		SELECT hints.prompt, m.rowid AS frame_row, h.payload AS stop FROM hints
+		SELECT hints.prompt, m.rowid AS frame_row, h.payload AS stop, a.root,
+			(m.id IS NULL OR (json_extract(m.payload,'$.reviewer_handback_agent_id')=?2
+			 AND json_extract(m.payload,'$.cooperation.role')='coordinator')) AS possible_frame
+		FROM hints
 		LEFT JOIN records m ON m.rowid=(SELECT rowid FROM records WHERE session=?1 AND prompt=hints.prompt AND kind='inference'
 			AND COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1)
 		LEFT JOIN cooperation_runs h ON h.session=?1 AND h.prompt=hints.prompt AND h.agent=?2
-		WHERE (m.id IS NULL OR (json_extract(m.payload,'$.reviewer_handback_agent_id')=?2
-			AND json_extract(m.payload,'$.cooperation.role')='coordinator'))
-		AND (h.agent IS NULL OR (json_extract(h.payload,'$.stop_without_start')=1 AND json_extract(h.payload,'$.role')='reviewer'
+		LEFT JOIN task_continuations a ON a.session=?1 AND a.prompt=hints.prompt
+		WHERE (h.agent IS NULL OR (json_extract(h.payload,'$.stop_without_start')=1 AND json_extract(h.payload,'$.role') IN ('reviewer','executor')
 			AND COALESCE(json_extract(h.payload,'$.tool_use_id'),'')=''))
-		AND NOT EXISTS(SELECT 1 FROM task_continuations c WHERE c.session=?1 AND c.prompt=hints.prompt)
 		AND NOT EXISTS(SELECT 1 FROM records child WHERE child.session=?1 AND child.prompt=hints.prompt AND child.kind='inference'
 			AND json_extract(child.payload,'$.agent_id')=?2)
 	)
 	SELECT p.prompt,p.frame_row IS NOT NULL,COALESCE(p.stop,'null'),o.payload,COALESCE(a.root,o.prompt),
-		r.started,COALESCE(json_extract(r.payload,'$.http_status'),0)
+		r.started,COALESCE(json_extract(r.payload,'$.http_status'),0),
+		COALESCE(p.root,p.prompt)=COALESCE(a.root,o.prompt)
 	FROM pending p JOIN cooperation_runs o ON o.session=?1 AND o.agent=?2 AND o.prompt<>p.prompt AND o.prompt<>''
 	JOIN records r ON r.session=o.session AND r.prompt=o.prompt AND r.kind='inference'
 	LEFT JOIN task_continuations a ON a.session=o.session AND a.prompt=o.prompt
-	WHERE json_extract(o.payload,'$.role')='reviewer' AND json_extract(r.payload,'$.agent_id')=o.agent
-	AND json_extract(r.payload,'$.cooperation.role')='reviewer' AND json_extract(r.payload,'$.actual_tier')='high'
-	AND (p.frame_row IS NULL OR r.rowid<p.frame_row)`, session, agent)
+	WHERE json_extract(o.payload,'$.role') IN ('reviewer','executor') AND json_extract(r.payload,'$.agent_id')=o.agent
+	AND json_extract(o.payload,'$.stop_without_start') IS NULL
+	AND json_extract(r.payload,'$.cooperation.role')=json_extract(o.payload,'$.role')
+	AND json_extract(r.payload,'$.actual_tier')=CASE json_extract(o.payload,'$.role') WHEN 'executor' THEN 'low' ELSE 'high' END
+	AND (p.stop IS NULL OR json_extract(p.stop,'$.role')=json_extract(o.payload,'$.role'))
+	AND (json_extract(o.payload,'$.role')='reviewer' OR
+		(json_extract(r.payload,'$.request_class')='subagent' AND
+		 (json_extract(r.payload,'$.http_status') IS NULL OR json_extract(r.payload,'$.http_status')<>200 OR json_extract(r.payload,'$.complete')=1)))
+	AND ((p.root IS NULL AND p.possible_frame AND (p.frame_row IS NULL OR r.rowid<p.frame_row))
+		OR (json_extract(p.stop,'$.role')='executor' AND COALESCE(p.root,p.prompt)=COALESCE(a.root,o.prompt)))`, session, agent)
 	if err != nil {
 		return false, err
 	}
@@ -129,7 +138,7 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		var m handbackMatch
 		var child, stop, origin, at string
 		var status int
-		if err := rows.Scan(&child, &m.frame, &stop, &origin, &m.root, &at, &status); err != nil {
+		if err := rows.Scan(&child, &m.frame, &stop, &origin, &m.root, &at, &status, &m.linked); err != nil {
 			return false, err
 		}
 		if err := json.Unmarshal([]byte(origin), &m.origin); err != nil {
@@ -142,7 +151,10 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if m.root == child || (m.stop != nil && (m.origin.Started.After(m.stop.Updated) || started.After(m.stop.Updated) || (m.origin.Status == "running" && m.origin.Updated.After(m.stop.Updated)))) {
+		if m.linked && (m.stop == nil || m.origin.Role != "executor") {
+			continue
+		}
+		if m.stop != nil && (m.origin.Started.After(m.stop.Updated) || started.After(m.stop.Updated) || (m.origin.Status == "running" && m.origin.Updated.After(m.stop.Updated))) {
 			continue
 		}
 		if m.origin.Attempts > 1 && m.origin.Status == "running" && started.Before(m.origin.Updated) {
@@ -173,7 +185,7 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		}
 	}
 	for k, m := range matches {
-		if ownersPerChild[k.child] != 1 || childrenPerOwner[k.owner] != 1 || !m.frame || m.stop == nil || !m.success || m.origin.Status != "running" {
+		if ownersPerChild[k.child] != 1 || childrenPerOwner[k.owner] != 1 || (!m.frame && !m.linked) || m.stop == nil || !m.success || m.origin.Status != "running" {
 			continue
 		}
 		return true, mergeHandback(tx, session, agent, m)
@@ -186,6 +198,22 @@ func mergeHandback(tx *sql.Tx, session, agent string, m handbackMatch) error {
 	origin.Status, origin.Updated = stop.Status, stop.Updated
 	origin.DeliveryReady, origin.WholeTaskChecked = stop.DeliveryReady, stop.WholeTaskChecked
 	origin.ChangesRequired += stop.ChangesRequired
+	origin.NeedsDesign += stop.NeedsDesign
+	if origin.Role == "executor" {
+		if m.linked {
+			// A background notification already established this question's root.
+			// Remember the consumed Stop across resumes of the same worker.
+			origin.LinkedStops = append(origin.LinkedStops, stop.Prompt)
+		}
+		// Asynchronous messages never supply a foreground tool receipt.
+		origin.DeliveryReady, origin.WholeTaskChecked = false, false
+		if origin.Status == "unstructured" && origin.AsyncStatus != "" {
+			origin.Status = origin.AsyncStatus
+			if origin.Status == "needs_design" {
+				origin.NeedsDesign++
+			}
+		}
+	}
 	data, err := json.Marshal(origin)
 	if err != nil {
 		return err
@@ -195,6 +223,9 @@ func mergeHandback(tx *sql.Tx, session, agent string, m handbackMatch) error {
 	}
 	if _, err = tx.Exec("DELETE FROM cooperation_runs WHERE session=? AND prompt=? AND agent=?", session, stop.Prompt, agent); err != nil {
 		return err
+	}
+	if m.linked {
+		return nil
 	}
 	if _, err = tx.Exec("INSERT INTO task_continuations(session,prompt,root) VALUES(?,?,?)", session, stop.Prompt, root); err != nil {
 		return err

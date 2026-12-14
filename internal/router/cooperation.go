@@ -24,6 +24,11 @@ type CooperationTrace struct {
 	DelegationObserved   *bool  `json:"delegation_observed,omitempty"`
 	LockedReviewEligible bool   `json:"locked_review_eligible,omitempty"`
 	AgentToolAvailable   *bool  `json:"agent_tool_available,omitempty"`
+	WorkerAttempt        int    `json:"worker_attempt,omitempty"`
+	ExecutorRequests     int    `json:"executor_requests,omitempty"`
+	ExecutorLimit        int    `json:"executor_limit,omitempty"`
+	TextAssessment       string `json:"text_assessment,omitempty"`
+	HistoricalMedia      bool   `json:"historical_media,omitempty"`
 }
 type CooperationRun struct {
 	Session          string    `json:"session_id"`
@@ -31,6 +36,8 @@ type CooperationRun struct {
 	Agent            string    `json:"agent_id"`
 	Role             string    `json:"role"`
 	Status           string    `json:"status"`
+	LinkedStops      []string  `json:"linked_stop_prompts,omitempty"`
+	AsyncStatus      string    `json:"async_status,omitempty"`
 	Started          time.Time `json:"started_at"`
 	Updated          time.Time `json:"updated_at"`
 	Attempts         int       `json:"attempts"`
@@ -173,7 +180,7 @@ func (s *Store) saveCooperationEvent(next CooperationRun, event string) error {
 	}
 	// Redelivery is also an opportunity to finish a deferred join, even when
 	// the lifecycle row already has this exact terminal state.
-	if next.Role == "reviewer" && event == "SubagentStop" {
+	if event == "SubagentStop" {
 		s.retryReviewerHandback(next.Session, next.Agent)
 	}
 	return nil
@@ -185,7 +192,7 @@ func (s *Store) writeCooperationEvent(next CooperationRun, event string) error {
 		return err
 	}
 	defer tx.Rollback()
-	reviewerStop := event == "SubagentStop" && next.Role == "reviewer"
+	stop := event == "SubagentStop"
 	// Multiple gateway processes may share a ledger. Acquire the writer
 	// before inspecting the lifecycle or consuming a duplicate event.
 	if _, err = tx.Exec("UPDATE cooperation_runs SET payload=payload WHERE session=? AND prompt=? AND agent=?", next.Session, next.Prompt, next.Agent); err != nil {
@@ -208,27 +215,32 @@ func (s *Store) writeCooperationEvent(next CooperationRun, event string) error {
 			}
 			run.Attempts++
 			run.StopWithoutStart = false
-			run.ToolUseID, run.OnSuccess = "", ""
+			run.ToolUseID, run.OnSuccess, run.AsyncStatus = "", "", ""
 		} else if run.Status != "running" {
 			return nil
+		}
+		if next.Status == "unstructured" && run.AsyncStatus != "" {
+			next.Status = run.AsyncStatus
 		}
 		run.Status, run.Updated = next.Status, now
 		run.DeliveryReady, run.WholeTaskChecked = next.DeliveryReady, next.WholeTaskChecked
 	} else if err != sql.ErrNoRows {
 		return err
-	} else if reviewerStop {
+	} else if stop {
 		// A Stop already consumed by a verified handback is idempotent.
 		// A subsequently started run under this prompt has its own row above.
 		var linked bool
 		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_continuations c WHERE c.session=?1 AND c.prompt=?2
 			AND ?3=(SELECT json_extract(payload,'$.reviewer_handback_agent_id') FROM records
 				WHERE session=?1 AND prompt=?2 AND kind='inference' AND
-				COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1))`,
+				COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1))
+			OR EXISTS(SELECT 1 FROM cooperation_runs cr, json_each(cr.payload,'$.linked_stop_prompts') consumed
+				WHERE cr.session=?1 AND cr.agent=?3 AND consumed.value=?2)`,
 			next.Session, next.Prompt, next.Agent).Scan(&linked)
 		if err == nil && linked {
 			return nil
 		}
-		// Only a verified reviewer join can alias a first main frame for
+		// Only a verified worker join can alias a first main frame for
 		// this agent. If the proof is unreadable, preserve the Stop.
 		run.StopWithoutStart = true
 	}
@@ -347,6 +359,9 @@ func (g *Gateway) identifyCooperation(req *Request, rec *Record) error {
 	}
 	req.CooperationRole = role
 	rec.Cooperation = &CooperationTrace{Role: role, Stage: cooperationStage(role), Attribution: attribution}
+	if bound != nil && bound.Status == "running" {
+		rec.Cooperation.WorkerAttempt = bound.Attempts
+	}
 	return nil
 }
 
@@ -377,7 +392,12 @@ func (g *Gateway) cooperationDecision(req Request, rec Record, b *branch) Decisi
 	}
 	if rec.Cooperation.Role == "executor" && d.Error == "" {
 		var count int
-		err := g.Store.db.QueryRow("SELECT count(*) FROM records WHERE session=? AND prompt=? AND json_extract(payload,'$.agent_id')=? AND json_extract(payload,'$.actual_tier')!='' AND kind='inference'", rec.Session, rec.Prompt, rec.Agent).Scan(&count)
+		err := g.Store.db.QueryRow(`SELECT count(*) FROM records WHERE session=? AND prompt=?
+			AND json_extract(payload,'$.agent_id')=? AND json_extract(payload,'$.actual_tier')='low'
+			AND json_extract(payload,'$.cooperation.role')='executor' AND kind='inference'`,
+			rec.Session, rec.Prompt, rec.Agent).Scan(&count)
+		rec.Cooperation.ExecutorLimit = g.Config.Cooperation.ExecutorLimit()
+		rec.Cooperation.ExecutorRequests = min(count+1, rec.Cooperation.ExecutorLimit)
 		if err != nil {
 			d.Error = "cooperation_ledger_unavailable"
 		} else if count >= g.Config.Cooperation.ExecutorLimit() {

@@ -1,0 +1,255 @@
+package router
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const ExecutionHookPath = "/api/cooperation/execution"
+
+func (s *Store) addExecutionSignals(groups map[taskKey]*TaskSummary, aliases taskContinuations) error {
+	rows, err := s.read.Query("SELECT session,prompt,stage,action FROM execution_signals ORDER BY rowid")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key taskKey
+		var stage, action string
+		if err := rows.Scan(&key.Session, &key.Prompt, &stage, &action); err != nil {
+			return err
+		}
+		if task := groups[aliases.root(key)]; task != nil {
+			task.ExecutionSignals = append(task.ExecutionSignals, stage+"_"+action)
+		}
+	}
+	return rows.Err()
+}
+
+const planHint = "Reassess this goal independently of past worker failures. Before the next batch, check whether the scope and checks are settled. If so and permitted, use one fresh foreground router-executor for a small text-only task. Give exact files, changes and checks. Extract any necessary facts from old screenshots yourself. Keep diagnosis, acceptance and publishing in the parent. Handle a single trivial operation directly."
+const recoveryHint = "An earlier worker reached its limit or failed. Check partial results first. For independent work, reassess delegation now. If permitted, hand only one smaller missing unit to a fresh foreground router-executor. Do not repeat completed actions. If the same unit fails again, take over or report the blocker."
+const writeHint = "Execution checkpoint. If the change and checks are settled and delegation is permitted, use a fresh foreground router-executor for a small unit now. Give exact paths, edits, completed work and a targeted test. For a trivial edit, unresolved judgment or unavailable delegation, continue directly on the next reply within the user's permissions."
+
+func workerWarning(c *CooperationTrace) string {
+	used, limit := c.ExecutorRequests, c.ExecutorLimit
+	if limit < 2 || used >= limit {
+		return ""
+	}
+	switch {
+	case used == limit-1 || used == (limit*9+9)/10:
+		return "finish"
+	case used == (limit*7+9)/10:
+		return "checkpoint"
+	}
+	return ""
+}
+
+func (g *Gateway) trackExecutionCall(r Record, tool string) bool {
+	switch r.Cooperation.Role {
+	case "executor":
+		return r.Class == "subagent" && (tool == "SubagentHandback" || workerWarning(r.Cooperation) != "")
+	case "coordinator":
+		if g.Config.Cooperation.ExecutionCheckpoint == "off" || r.Actual != "high" ||
+			r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable ||
+			r.Cooperation.Stage == "delivery" {
+			return false
+		}
+		return tool == "Edit" || tool == "Write" || tool == "ToolSearch" || tool == "ExitPlanMode" || questionReviewTool(tool)
+	}
+	return false
+}
+
+// Call IDs can repeat across parallel workers. Never use the last session
+// request as a substitute for the actual tool's originating model reply.
+func (s *Store) bindExecutionCall(r Record, call, tool string) error {
+	if call == "" || len(call) > 200 || len(tool) > 200 {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT INTO execution_calls(session,agent,call,tool,request) VALUES(?,?,?,?,?)
+		ON CONFLICT(session,agent,call,tool) DO UPDATE SET request='' WHERE request<>excluded.request`,
+		r.Session, r.Agent, call, tool, r.ID)
+	return err
+}
+
+func (g *Gateway) executionHook(w http.ResponseWriter, r *http.Request) {
+	var e batchEvent
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	if d.Decode(&e) != nil || d.Decode(new(any)) != io.EOF {
+		errorJSON(w, 400, "invalid execution event")
+		return
+	}
+	reply := map[string]any{}
+	pre := e.Event == "PreToolUse" && e.Tool != "SubagentHandback"
+	post := e.Event == "PostToolUse" && e.Tool == "SubagentHandback" && e.Agent != ""
+	if g.Config.Mode != "auto" || (!pre && !post) || e.Session == "" || e.Call == "" ||
+		len(e.Session) > 200 || len(e.Prompt) > 200 || len(e.Call) > 200 || len(e.Agent) > 200 || len(e.Tool) > 200 {
+		jsonResponse(w, reply)
+		return
+	}
+	hint, pause, err := g.Store.executionSignal(e, g.Config.Cooperation.CheckpointMode())
+	if err != nil {
+		g.logError("execution checkpoint unavailable")
+	} else if hint != "" {
+		output := map[string]string{"hookEventName": "PreToolUse"}
+		if pause {
+			output["permissionDecision"] = "deny"
+			output["permissionDecisionReason"] = hint
+		} else {
+			output["additionalContext"] = hint
+		}
+		reply["hookSpecificOutput"] = output
+	}
+	jsonResponse(w, reply)
+}
+
+func (s *Store) executionSignal(e batchEvent, mode string) (string, bool, error) {
+	var root, raw string
+	err := s.db.QueryRow(`SELECT r.root_prompt,r.payload FROM execution_calls c
+		JOIN task_record_roots r ON r.id=c.request AND r.session=c.session
+		WHERE c.session=? AND c.agent=? AND c.call=? AND c.tool=?`, e.Session, e.Agent, e.Call, e.Tool).Scan(&root, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var r Record
+	if err = json.Unmarshal([]byte(raw), &r); err != nil {
+		return "", false, err
+	}
+	if r.Cooperation == nil || r.Agent != e.Agent || r.Session != e.Session || root == "" {
+		return "", false, nil
+	}
+	if e.Prompt != "" && e.Prompt != r.Prompt {
+		if e.Tool != "SubagentHandback" {
+			return "", false, nil
+		}
+		owner, err := s.existingTaskPrompt(e.Session, e.Prompt)
+		if err != nil || owner != root {
+			return "", false, nil
+		}
+	}
+	if r.Cooperation.Role == "executor" && r.Actual == "low" && e.Tool == "SubagentHandback" {
+		return "", false, s.recordExecutorReport(e, r)
+	}
+	if r.Cooperation.Role == "executor" && r.Actual == "low" {
+		hint, err := s.workerHint(e, r)
+		return hint, false, err
+	}
+	if mode == "off" || r.Cooperation.Role != "coordinator" || r.Actual != "high" ||
+		r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable {
+		return "", false, nil
+	}
+	return s.coordinatorCheckpoint(e, r, root, mode)
+}
+
+func (s *Store) workerHint(e batchEvent, r Record) (string, error) {
+	level := workerWarning(r.Cooperation)
+	if level == "" {
+		return "", nil
+	}
+	res, err := s.db.Exec(`UPDATE execution_calls SET signal=? WHERE request=? AND call=? AND tool=?
+		AND NOT EXISTS(SELECT 1 FROM execution_calls WHERE request=? AND signal<>'')`,
+		level, r.ID, e.Call, e.Tool, r.ID)
+	if err != nil {
+		return "", err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return "", err
+	}
+	remaining := r.Cooperation.ExecutorLimit - r.Cooperation.ExecutorRequests
+	action := "Save partial progress now, finish a targeted check and reserve a request for your structured report."
+	if level == "finish" {
+		action = "Return your structured report next. Do not start more work. Include completed changes, evidence and remaining steps. Use blocked or needs_design for incomplete work."
+	}
+	return fmt.Sprintf("Router executor budget: %d of %d model requests remaining. %s", remaining, r.Cooperation.ExecutorLimit, action), nil
+}
+
+func (s *Store) coordinatorCheckpoint(e batchEvent, r Record, root, mode string) (string, bool, error) {
+	// Recovery belongs to an individual question. A failure may justify
+	// replanning that item, never disabling delegation for later questions.
+	var failed, active bool
+	err := s.db.QueryRow(`SELECT
+		EXISTS(SELECT 1 FROM task_record_roots r WHERE r.session=?1 AND r.root_prompt=?2
+			AND json_extract(r.payload,'$.error')='cooperation_executor_budget')
+		OR EXISTS(SELECT 1 FROM cooperation_batch_calls b JOIN task_record_roots r ON r.id=b.request
+			WHERE b.session=?1 AND r.root_prompt=?2 AND b.outcome='executor_failed'),
+		EXISTS(SELECT 1 FROM cooperation_runs c LEFT JOIN task_continuations a ON a.session=c.session AND a.prompt=c.prompt
+			WHERE c.session=?1 AND COALESCE(a.root,c.prompt)=?2 AND json_extract(c.payload,'$.status')='running')`, e.Session, root).Scan(&failed, &active)
+	if err != nil {
+		return "", false, err
+	}
+	stage, hint, action := "plan", planHint, "suggest"
+	switch {
+	case failed || r.Cooperation.Followup == "blocked" || r.Cooperation.Followup == "budget_exhausted":
+		stage, hint = "recovery", recoveryHint
+	case active || r.Cooperation.Followup != "":
+		return "", false, nil
+	case e.Tool == "Edit" || e.Tool == "Write":
+		stage, hint = "write", writeHint
+		if mode == "handoff" {
+			action = "handoff"
+		}
+	case e.Tool == "ExitPlanMode":
+		stage = "plan_exit"
+	case r.Cooperation.TextAssessment == "classifier_simple":
+		hint = "This new text-only task looks suitable for Flash. " + planHint
+	}
+	result, err := s.db.Exec(`INSERT INTO execution_signals(session,prompt,stage,request,call,action)
+		VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, e.Session, root, stage, r.ID, e.Call, action)
+	if err != nil {
+		return "", false, err
+	}
+	if action == "suggest" {
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return "", false, err
+		}
+		return hint, false, nil
+	}
+	// Pause all writes emitted together; never repeat the pause on a new reply.
+	var sameReply bool
+	err = s.db.QueryRow("SELECT request=? AND action='handoff' FROM execution_signals WHERE session=? AND prompt=? AND stage=?", r.ID, e.Session, root, stage).Scan(&sameReply)
+	if err != nil || !sameReply {
+		return "", false, err
+	}
+	return hint, true, nil
+}
+
+// A hard stop may have no subsequent SubagentStop. Surface the real failure
+// once and do not count the client's retransmissions as newly launched work.
+func (s *Store) finishExhaustedExecutor(r Record) error {
+	_, err := s.db.Exec(`UPDATE cooperation_runs SET payload=json_set(payload,'$.status','budget_exhausted','$.updated_at',?)
+		WHERE session=? AND prompt=? AND agent=? AND json_extract(payload,'$.role')='executor'
+		AND json_extract(payload,'$.status')='running'`, time.Now().UTC().Format(time.RFC3339Nano), r.Session, r.Prompt, r.Agent)
+	return err
+}
+
+// Only consume a successfully executed handback tool emitted by this exact
+// worker. A background report never authorizes a foreground delivery step.
+func (s *Store) recordExecutorReport(e batchEvent, r Record) error {
+	var in struct{ Message string }
+	if json.Unmarshal(e.Input, &in) != nil || strings.TrimSpace(in.Message) == "" {
+		return nil
+	}
+	status := cooperationOutcome("executor", in.Message)
+	if status == "unstructured" {
+		return nil
+	}
+	// A Stop updates updated_at. Match the attempt that emitted the tool,
+	// even if PostToolUse arrives later. A missing Start can only be the first.
+	_, err := s.db.Exec(`UPDATE cooperation_runs SET payload=json_set(payload,'$.async_status',?1,
+		'$.status',CASE WHEN json_extract(payload,'$.status')='unstructured' THEN ?1 ELSE json_extract(payload,'$.status') END,
+		'$.needs_design_reports',json_extract(payload,'$.needs_design_reports')+
+			CASE WHEN json_extract(payload,'$.status')='unstructured' AND ?1='needs_design' THEN 1 ELSE 0 END)
+		WHERE session=?2 AND prompt=?3 AND agent=?4 AND json_extract(payload,'$.role')='executor'
+			AND json_extract(payload,'$.async_status') IS NULL AND json_extract(payload,'$.status') IN ('running','unstructured')
+			AND json_extract(payload,'$.attempts')=?5`,
+		status, r.Session, r.Prompt, r.Agent, max(1, r.Cooperation.WorkerAttempt))
+	return err
+}

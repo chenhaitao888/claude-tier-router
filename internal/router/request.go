@@ -48,6 +48,7 @@ type Request struct {
 	HasHistory        bool
 	Protected         bool
 	ComplexContent    bool
+	CurrentNonText    bool
 	ToolErrors        int
 	CacheEnabled      bool
 	Cache1h           bool
@@ -206,6 +207,16 @@ func parseRequest(raw []byte, imageResolution string) (Request, error) {
 		var content any
 		if err := json.Unmarshal(m.Content, &content); err != nil {
 			return r, err
+		}
+		if i >= turnStart && m.Role == "user" {
+			if blocks, ok := content.([]any); ok {
+				for _, block := range blocks {
+					obj, _ := block.(map[string]any)
+					if obj["type"] != "text" {
+						r.CurrentNonText = true
+					}
+				}
+			}
 		}
 		texts, removed := taskText(plainText(content, m.Role))
 		r.ReminderBlocks += removed

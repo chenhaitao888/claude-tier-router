@@ -92,8 +92,10 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 			extra = append(extra, string(raw))
 		}
 	}
+	limit := strconv.Itoa(config.ExecutorLimit())
+	workerPrompt := strings.ReplaceAll(executorPrompt, "{{executor_request_limit}}", limit)
 	for name, definition := range map[string]any{
-		router.ExecutorModel: map[string]any{"description": "Execute a bounded plan: batch code/evidence lookups for existing table names, event keys and constants with file/line references; collect specified data; format approved conclusions; or make an exact local code change. Return ambiguity and new design decisions to the parent.", "prompt": executorPrompt, "model": router.ExecutorModel, "disallowedTools": []string{"Agent", "Task"}},
+		router.ExecutorModel: map[string]any{"description": "Execute a bounded plan: batch code/evidence lookups for existing table names, event keys and constants with file/line references; collect specified data; format approved conclusions; or make an exact local code change. Return ambiguity and new design decisions to the parent.", "prompt": workerPrompt, "model": router.ExecutorModel, "disallowedTools": []string{"Agent", "Task"}},
 		router.ReviewerModel: map[string]any{"description": "Independently review a completed change, data report or batch plan against the parent's acceptance criteria; analyze ambiguity and report required corrections.", "prompt": reviewerPrompt, "model": router.ReviewerModel, "tools": []string{"Read", "Grep", "Glob", "Bash"}, "disallowedTools": []string{"Agent", "Task", "Edit", "Write"}},
 	} {
 		if _, exists := agents[name]; exists {
@@ -105,7 +107,7 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 	if err != nil {
 		return nil, err
 	}
-	extra = append(extra, strings.ReplaceAll(coordinatorPrompt, "{{executor_request_limit}}", strconv.Itoa(config.ExecutorLimit())))
+	extra = append(extra, strings.ReplaceAll(coordinatorPrompt, "{{executor_request_limit}}", limit))
 	path := filepath.Join(dir, "cooperation.md")
 	if err = os.WriteFile(path, []byte(strings.Join(extra, "\n\n")), 0600); err != nil {
 		return nil, err
@@ -123,15 +125,14 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 		group, _ := json.Marshal(map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "http", "url": address + "/api/cooperation/events", "timeout": 5}}})
 		hooks[event] = append(hooks[event], group)
 	}
-	if matcher := config.BatchToolMatcher(); matcher != "" {
-		matchers := map[string]string{
-			"PreToolUse":         matcher,
-			"PostToolUseFailure": "^(Agent|Task)$",
-		}
-		for event, matcher := range matchers {
-			group, _ := json.Marshal(map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "http", "url": address + router.DelegationHookPath, "timeout": 5}}})
-			hooks[event] = append(hooks[event], group)
-		}
+	batchMatcher := config.BatchToolMatcher()
+	if batchMatcher != "" {
+		group, _ := json.Marshal(map[string]any{"matcher": batchMatcher, "hooks": []any{map[string]any{"type": "http", "url": address + router.DelegationHookPath, "timeout": 5}}})
+		hooks["PreToolUse"] = append(hooks["PreToolUse"], group)
+	}
+	if batchMatcher != "" || config.CheckpointMode() != "off" {
+		group, _ := json.Marshal(map[string]any{"matcher": "^(Agent|Task)$", "hooks": []any{map[string]any{"type": "http", "url": address + router.DelegationHookPath, "timeout": 5}}})
+		hooks["PostToolUseFailure"] = append(hooks["PostToolUseFailure"], group)
 	}
 	if !config.DisableLockedQuestionReview {
 		for event, matcher := range map[string]string{"PreToolUse": router.QuestionReviewToolMatcher, "Stop": ""} {
@@ -144,6 +145,14 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 			raw, _ := json.Marshal(group)
 			hooks[event] = append(hooks[event], raw)
 		}
+	}
+	for event, matcher := range map[string]string{
+		"PreToolUse": "^(Read|Bash|Grep|Glob|Edit|Write|ToolSearch|ExitPlanMode|mcp__.+)$", "PostToolUse": "^SubagentHandback$",
+	} {
+		group, _ := json.Marshal(map[string]any{"matcher": matcher, "hooks": []any{map[string]any{
+			"type": "http", "url": address + router.ExecutionHookPath, "timeout": 5,
+		}}})
+		hooks[event] = append(hooks[event], group)
 	}
 	settings["hooks"], _ = json.Marshal(hooks)
 	return append([]string{"--agents", string(definitions), "--append-system-prompt-file", path}, out...), nil

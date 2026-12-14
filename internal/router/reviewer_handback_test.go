@@ -329,7 +329,7 @@ func TestReviewerAttributionUpgradePreservesExistingTasks(t *testing.T) {
 	}
 	defer s.Close()
 	var version, count int
-	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
 		t.Fatal(version, err)
 	}
 	if err = s.db.QueryRow("SELECT COUNT(*) FROM reviewer_handbacks").Scan(&count); err != nil || count != 0 {

@@ -17,11 +17,13 @@ const QuestionReviewHookPath = "/api/cooperation/question-review"
 const QuestionReviewToolMatcher = `^(Read|Grep|Glob|Bash|mcp__.+)$`
 
 type QuestionReview struct {
-	Tier       string  `json:"recommended,omitempty"`
-	Reason     string  `json:"reason"`
-	Confidence float64 `json:"confidence"`
-	Hinted     bool    `json:"hinted,omitempty"`
-	StopNudge  bool    `json:"stop_nudge,omitempty"`
+	Tier         string  `json:"recommended,omitempty"`
+	Reason       string  `json:"reason"`
+	Confidence   float64 `json:"confidence"`
+	Hinted       bool    `json:"hinted,omitempty"`
+	StopNudge    bool    `json:"stop_nudge,omitempty"`
+	HighParent   bool    `json:"high_parent,omitempty"`
+	HistoryMedia bool    `json:"historical_media,omitempty"`
 }
 
 func (c Config) lockedReviewEnabled() bool {
@@ -34,10 +36,21 @@ func (q *QuestionReview) needsReviewer() bool {
 
 var questionReviewTool = regexp.MustCompile(QuestionReviewToolMatcher).MatchString
 
+// The first main request records which parent the assessment was for. An
+// execution suggestion for Opus must never become a Flash review directive.
+const questionReviewRows = `SELECT q.session,q.prompt,q.tier,q.reason,q.confidence,q.hinted,q.stop_nudge,
+	json_extract(r.payload,'$.cooperation.text_assessment') IS NOT NULL,
+	COALESCE(json_extract(r.payload,'$.cooperation.historical_media'),0)
+	FROM question_reviews q LEFT JOIN records r ON r.rowid=(SELECT rowid FROM records
+	  WHERE session=q.session AND prompt=q.prompt AND kind='inference'
+	  AND json_extract(payload,'$.request_class')='main' AND COALESCE(json_extract(payload,'$.agent_id'),'')=''
+	  ORDER BY rowid LIMIT 1)`
+
 func (s *Store) questionReview(session, prompt string) (*QuestionReview, error) {
 	var q QuestionReview
-	err := s.db.QueryRow(`SELECT tier,reason,confidence,hinted,stop_nudge FROM question_reviews
-		WHERE session=?1 AND prompt=`+resolvedPromptSQL, session, prompt).Scan(&q.Tier, &q.Reason, &q.Confidence, &q.Hinted, &q.StopNudge)
+	var key taskKey
+	err := s.db.QueryRow(questionReviewRows+` WHERE q.session=?1 AND q.prompt=`+resolvedPromptSQL, session, prompt).
+		Scan(&key.Session, &key.Prompt, &q.Tier, &q.Reason, &q.Confidence, &q.Hinted, &q.StopNudge, &q.HighParent, &q.HistoryMedia)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -61,13 +74,13 @@ func (s *Store) reserveQuestionReview(r Record) (bool, error) {
 	return n == 1, err
 }
 
-func (g *Gateway) reassessLockedQuestion(ctx context.Context, req Request, rec Record, skip string) (*QuestionReview, bool) {
+func (g *Gateway) reassessLockedQuestion(ctx context.Context, req Request, rec Record, highParent bool) (*QuestionReview, bool) {
 	prior, err := g.Store.questionReview(rec.Session, rec.Prompt)
 	if err != nil {
 		g.logError("could not read locked-question assessment")
 		return nil, false
 	}
-	if prior != nil || skip != "protected_history_requires_same_model" ||
+	if prior != nil || req.CurrentNonText ||
 		!isNewQuestionText(req.CurrentUserText) || len(req.ContinuationCalls) != 0 {
 		return prior, false
 	}
@@ -80,19 +93,41 @@ func (g *Gateway) reassessLockedQuestion(ctx context.Context, req Request, rec R
 		return nil, false
 	}
 	req.Text = req.CurrentUserText
+	if highParent {
+		// An Opus parent can have images, thinking and old tool failures.
+		// Evaluate just the new text. Never forward those blocks to Flash.
+		req = Request{Text: req.CurrentUserText}
+	}
 	tier, reason, confidence := g.classify(ctx, rec, req)
 	if _, err := g.Store.db.Exec(`UPDATE question_reviews SET tier=?,reason=?,confidence=?
 		WHERE session=? AND prompt=?`, tier, reason, confidence, rec.Session, rec.Prompt); err != nil {
 		g.logError("could not save locked-question assessment")
 	}
-	return &QuestionReview{Tier: tier, Reason: reason, Confidence: confidence}, true
+	return &QuestionReview{Tier: tier, Reason: reason, Confidence: confidence, HighParent: highParent}, true
+}
+
+// Preserve the high parent, including any earlier media. Only a fresh
+// text-only question can be offered to a new, isolated execution worker.
+func (g *Gateway) assessHighParent(ctx context.Context, req Request, rec *Record) {
+	if !g.Config.lockedReviewEnabled() || !req.HasHistory ||
+		(!req.Protected && !req.ComplexContent && g.Config.Policy.AllowTextSwitch) ||
+		req.CooperationDelegated || req.PendingHandback || req.ReviewerHandback != "" ||
+		req.ProtectHandbackHistory || len(req.ContinuationCalls) != 0 {
+		return
+	}
+	q, fresh := g.reassessLockedQuestion(ctx, req, *rec, true)
+	if q == nil || !q.HighParent {
+		return
+	}
+	rec.Cooperation.TextAssessment = q.Reason
+	rec.Cooperation.HistoricalMedia = q.HistoryMedia || (fresh && req.ComplexContent)
 }
 
 func isNewQuestionText(text string) bool {
 	if text == "" || strings.HasPrefix(text, "[Your previous response had no visible output") {
 		return false
 	}
-	for _, prefix := range []string{backgroundNotificationMarker, "Stop hook feedback:", "<local-command", "<command-", "<task-notification", "This session is being continued"} {
+	for _, prefix := range []string{backgroundNotificationMarker, "Another Claude session sent a message:", "Stop hook feedback:", "<local-command", "<command-", "<task-notification", "This session is being continued"} {
 		if strings.HasPrefix(text, prefix) {
 			return false
 		}
@@ -193,7 +228,7 @@ func (s *Store) claimQuestionReviewNudge(e questionReviewEvent, stop bool) (bool
 }
 
 func (s *Store) addQuestionReviews(groups map[taskKey]*TaskSummary) error {
-	rows, err := s.read.Query("SELECT session,prompt,tier,reason,confidence,hinted,stop_nudge FROM question_reviews")
+	rows, err := s.read.Query(questionReviewRows)
 	if err != nil {
 		return err
 	}
@@ -201,7 +236,7 @@ func (s *Store) addQuestionReviews(groups map[taskKey]*TaskSummary) error {
 	for rows.Next() {
 		var key taskKey
 		var q QuestionReview
-		if err := rows.Scan(&key.Session, &key.Prompt, &q.Tier, &q.Reason, &q.Confidence, &q.Hinted, &q.StopNudge); err != nil {
+		if err := rows.Scan(&key.Session, &key.Prompt, &q.Tier, &q.Reason, &q.Confidence, &q.Hinted, &q.StopNudge, &q.HighParent, &q.HistoryMedia); err != nil {
 			return err
 		}
 		if task := groups[key]; task != nil {

@@ -192,7 +192,31 @@ func (s *Store) startRequest(r Record, calls []string) error {
 	if err := bindTaskContinuation(tx, r, calls); err != nil {
 		return err
 	}
-	return tx.Commit()
+	// A worker Stop can arrive before the notification links this wake-up.
+	rows, err := tx.Query(`SELECT agent FROM cooperation_runs WHERE session=? AND prompt=?
+		AND json_extract(payload,'$.role')='executor' AND json_extract(payload,'$.stop_without_start')=1`, r.Session, r.Prompt)
+	if err != nil {
+		return err
+	}
+	var workers []string
+	for rows.Next() {
+		var agent string
+		if err := rows.Scan(&agent); err != nil {
+			rows.Close()
+			return err
+		}
+		workers = append(workers, agent)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, agent := range workers {
+		s.retryReviewerHandback(r.Session, agent)
+	}
+	return nil
 }
 
 func bindTaskContinuation(tx *sql.Tx, r Record, calls []string) error {

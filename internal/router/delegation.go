@@ -141,7 +141,7 @@ func (g *Gateway) delegationHook(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := map[string]any{}
 	rules := g.Config.Cooperation
-	if g.Config.Mode != "auto" || len(rules.batchTools()) == 0 || e.Agent != "" || e.Session == "" || e.Call == "" ||
+	if g.Config.Mode != "auto" || (len(rules.batchTools()) == 0 && rules.CheckpointMode() == "off") || e.Agent != "" || e.Session == "" || e.Call == "" ||
 		len(e.Call) > 200 || len(e.Session) > 200 || len(e.Prompt) > 200 || len(e.Tool) > 200 {
 		jsonResponse(w, reply)
 		return
@@ -162,7 +162,8 @@ func (g *Gateway) delegationHook(w http.ResponseWriter, r *http.Request) {
 		if (e.Tool == "Agent" || e.Tool == "Task") && json.Unmarshal(e.Input, &in) == nil && in.Type == ExecutorModel {
 			_, err = g.Store.db.Exec(`UPDATE cooperation_batch_calls SET outcome='executor_failed'
 				WHERE session=? AND call=? AND tool=? AND request IN
-				(SELECT id FROM records WHERE session=? AND (?='' OR prompt=?))`,
+				(SELECT id FROM records WHERE session=? AND (?='' OR prompt=?)
+				 AND json_extract(payload,'$.cooperation.role')='coordinator')`,
 				e.Session, e.Call, e.Tool, e.Session, e.Prompt, e.Prompt)
 		}
 	}
@@ -236,6 +237,19 @@ func (s *Store) checkBatch(e batchEvent, digest, mode string) (string, error) {
 	case signal == "" && !agentAvailable:
 		_, err = tx.Exec(`UPDATE `+table+` SET state='no_agent' WHERE session=? AND prompt=? AND tool=?`, e.Session, prompt, e.Tool)
 	case signal == "":
+		// A first-write checkpoint already paused this question. A later
+		// configured batch reminder should not block the retry.
+		if mode == "handoff" && (e.Tool == "Edit" || e.Tool == "Write") {
+			var paused bool
+			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM execution_signals WHERE session=? AND prompt=?
+				AND stage='write' AND action='handoff')`, e.Session, prompt).Scan(&paused)
+			if err != nil {
+				return "", err
+			}
+			if paused {
+				mode = "suggest"
+			}
+		}
 		outcome = mode
 		_, err = tx.Exec(`UPDATE `+table+` SET signal_request=?,state=? WHERE session=? AND prompt=? AND tool=?`, request, mode, e.Session, prompt, e.Tool)
 	case signal == request && state == "handoff":

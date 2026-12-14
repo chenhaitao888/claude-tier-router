@@ -89,6 +89,7 @@ type TaskSummary struct {
 	QuestionReview     *QuestionReview              `json:"question_review,omitempty"`
 	ContinuationCount  int                          `json:"continuation_count,omitempty"`
 	BatchChecks        []BatchCheck                 `json:"batch_checks,omitempty"`
+	ExecutionSignals   []string                     `json:"execution_signals,omitempty"`
 	ExecutorCallFailed bool                         `json:"executor_call_failed,omitempty"`
 	CooperationStages  map[string]*CooperationStage `json:"cooperation_stages,omitempty"`
 	CooperationRuns    []CooperationRun             `json:"cooperation_runs,omitempty"`
@@ -261,6 +262,9 @@ func (s *Store) allTasks(c Config) (TaskList, error) {
 		}
 	}
 	if err = s.addDelegationChecks(groups, continuations); err != nil {
+		return result, err
+	}
+	if err = s.addExecutionSignals(groups, continuations); err != nil {
 		return result, err
 	}
 	if err = s.addQuestionReviews(groups); err != nil {

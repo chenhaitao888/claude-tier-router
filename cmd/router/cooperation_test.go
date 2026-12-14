@@ -47,6 +47,9 @@ func TestCooperativeLaunchMergesSessionSettings(t *testing.T) {
 	if len(agents) != 3 || agents[router.ExecutorModel].Model != router.ExecutorModel || agents[router.ReviewerModel].Model != router.ReviewerModel || agents["my-agent"].Prompt != "Keep me" {
 		t.Fatal("agents not preserved", agents)
 	}
+	if !strings.Contains(agents[router.ExecutorModel].Prompt, "30 model requests") || strings.Contains(agents[router.ExecutorModel].Prompt, "{{executor_request_limit}}") {
+		t.Fatal("missing configured worker budget")
+	}
 	if !reflect.DeepEqual(agents[router.ExecutorModel].Disallowed, []string{"Agent", "Task"}) {
 		t.Fatal("worker can recurse")
 	}
@@ -137,12 +140,17 @@ func TestCooperativeBatchHooksPreserveClientSettings(t *testing.T) {
 		if len(pre) == 0 || pre[0].Matcher != "Bash" {
 			t.Fatal("lost user hook")
 		}
+		post := settings.Hooks["PostToolUse"]
+		if len(post) != 2 || post[1].Matcher != "^SubagentHandback$" || post[1].Hooks[0].URL != "http://127.0.0.1:8787"+router.ExecutionHookPath ||
+			pre[len(pre)-1].Hooks[0].URL != "http://127.0.0.1:8787"+router.ExecutionHookPath {
+			t.Fatal("execution hooks missing", settings)
+		}
 		if tc.enabled {
-			if len(pre) != 2 || pre[1].Matcher != c.Cooperation.BatchToolMatcher() || pre[1].Hooks[0].URL != "http://127.0.0.1:8787"+router.DelegationHookPath || len(fail) != 1 {
+			if len(pre) != 3 || pre[1].Matcher != c.Cooperation.BatchToolMatcher() || pre[1].Hooks[0].URL != "http://127.0.0.1:8787"+router.DelegationHookPath || len(fail) != 1 {
 				t.Fatal(settings)
 			}
-		} else if len(pre) != 1 || len(fail) != 0 {
-			t.Fatal("registered disabled hooks", settings)
+		} else if len(pre) != 2 || len(fail) != 1 || fail[0].Matcher != "^(Agent|Task)$" {
+			t.Fatal("execution recovery must work independently of batch tools", settings)
 		}
 	}
 }
@@ -173,10 +181,10 @@ func TestQuestionReviewHooksPreserveUserHooks(t *testing.T) {
 			t.Fatal("original Stop hook was lost", settings)
 		}
 		if disabled {
-			if len(stop) != 1 || len(pre) != 0 {
+			if len(stop) != 1 || len(pre) != 1 {
 				t.Fatal("disabled review registered hooks", settings)
 			}
-		} else if len(stop) != 2 || len(pre) != 1 || stop[1].Matcher != "" ||
+		} else if len(stop) != 2 || len(pre) != 2 || stop[1].Matcher != "" ||
 			pre[0].Matcher != router.QuestionReviewToolMatcher ||
 			pre[0].Hooks[0].URL != "http://127.0.0.1:8787"+router.QuestionReviewHookPath ||
 			stop[1].Hooks[0].URL != pre[0].Hooks[0].URL {

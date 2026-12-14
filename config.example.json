@@ -4,7 +4,8 @@
   "mode": "shadow",
   "cooperation": {
     "enabled": false,
-    "max_executor_requests": 12
+    "max_executor_requests": 30,
+    "execution_checkpoint": "suggest"
   },
   "high": {
     "base_url": "https://your-opus-provider.example",

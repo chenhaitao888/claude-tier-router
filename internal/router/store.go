@@ -21,6 +21,7 @@ type Record struct {
 	Session              string                `json:"session_id"`
 	Prompt               string                `json:"prompt_id"`
 	Agent                string                `json:"agent_id"`
+	AuxiliaryOrigin      string                `json:"auxiliary_origin,omitempty"`
 	ReviewerHandback     string                `json:"reviewer_handback_agent_id,omitempty"`
 	Class                string                `json:"request_class"`
 	Started              time.Time             `json:"started_at"`
@@ -129,7 +130,14 @@ func OpenStore(path string) (*Store, error) {
  CREATE TABLE IF NOT EXISTS question_reviews(session TEXT NOT NULL, prompt TEXT NOT NULL,
    tier TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT 'pending', confidence REAL NOT NULL DEFAULT 0,
    hinted INTEGER NOT NULL DEFAULT 0, stop_nudge INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,prompt));
- PRAGMA user_version=8;`)
+ CREATE TABLE IF NOT EXISTS execution_calls(session TEXT NOT NULL, agent TEXT NOT NULL, call TEXT NOT NULL, tool TEXT NOT NULL, request TEXT NOT NULL, signal TEXT NOT NULL DEFAULT '',
+   PRIMARY KEY(session,agent,call,tool));
+ CREATE INDEX IF NOT EXISTS execution_calls_request ON execution_calls(request);
+ CREATE INDEX IF NOT EXISTS records_exhausted_executors ON records(session,prompt)
+   WHERE json_extract(payload,'$.error')='cooperation_executor_budget';
+ CREATE TABLE IF NOT EXISTS execution_signals(session TEXT NOT NULL, prompt TEXT NOT NULL, stage TEXT NOT NULL, request TEXT NOT NULL, call TEXT NOT NULL, action TEXT NOT NULL,
+   PRIMARY KEY(session,prompt,stage));
+ PRAGMA user_version=9;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -162,7 +170,8 @@ func (s *Store) Save(r Record) error {
 	if err := saveRecord(ctx, s.db, r); err != nil {
 		return err
 	}
-	if r.Kind == "inference" && r.Agent != "" && r.Cooperation != nil && r.Cooperation.Role == "reviewer" && r.Actual == "high" && r.HTTPStatus != 0 {
+	if r.Kind == "inference" && r.Agent != "" && r.Cooperation != nil && r.Actual != "" && r.HTTPStatus != 0 &&
+		(r.Cooperation.Role == "reviewer" || r.Cooperation.Role == "executor") {
 		s.retryReviewerHandback(r.Session, r.Agent)
 	}
 	return nil

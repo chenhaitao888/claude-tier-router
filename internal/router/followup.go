@@ -188,6 +188,11 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 		}
 		if run.StopWithoutStart && run.ToolUseID == "" && !dispatched {
 			req.ProtectHandbackHistory = true
+			// The first frame is always coordinated. Only reviewer evidence
+			// extends that recommendation to later turns while ownership is pending.
+			if run.Role != "reviewer" {
+				continue
+			}
 			// Count the waiting period from the first piece of evidence. An
 			// unmatched Stop must not become a normal worker when it expires.
 			sameFrame := run.Prompt == rec.Prompt && run.Agent == frameAgent
