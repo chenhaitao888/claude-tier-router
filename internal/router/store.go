@@ -21,10 +21,12 @@ type Record struct {
 	Session              string                `json:"session_id"`
 	Prompt               string                `json:"prompt_id"`
 	Agent                string                `json:"agent_id"`
+	AuxiliaryKind        string                `json:"auxiliary_kind,omitempty"`
 	AuxiliaryOrigin      string                `json:"auxiliary_origin,omitempty"`
 	HistoryProviderID    string                `json:"history_provider_id,omitempty"`
 	RestoredTier         string                `json:"restored_history_tier,omitempty"`
 	OriginRequestID      string                `json:"history_origin_request_id,omitempty"`
+	HandbackAgents       []string              `json:"handback_agent_ids,omitempty"`
 	ReviewerHandback     string                `json:"reviewer_handback_agent_id,omitempty"`
 	Class                string                `json:"request_class"`
 	Started              time.Time             `json:"started_at"`
@@ -140,7 +142,12 @@ func OpenStore(path string) (*Store, error) {
    WHERE json_extract(payload,'$.error')='cooperation_executor_budget';
  CREATE TABLE IF NOT EXISTS execution_signals(session TEXT NOT NULL, prompt TEXT NOT NULL, stage TEXT NOT NULL, request TEXT NOT NULL, call TEXT NOT NULL, action TEXT NOT NULL,
    PRIMARY KEY(session,prompt,stage));
- PRAGMA user_version=9;`)
+ CREATE TABLE IF NOT EXISTS async_launches(session TEXT NOT NULL, call TEXT NOT NULL, agent TEXT NOT NULL, role TEXT NOT NULL,
+    plan TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY(session,call));
+ CREATE INDEX IF NOT EXISTS async_launches_agent ON async_launches(session,agent);
+ CREATE INDEX IF NOT EXISTS records_peer_frames ON records(session,prompt)
+   WHERE kind='inference' AND json_extract(payload,'$.handback_agent_ids') IS NOT NULL;
+ PRAGMA user_version=10;`)
 	if err != nil {
 		db.Close()
 		return nil, err

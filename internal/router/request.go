@@ -61,6 +61,7 @@ type Request struct {
 	TaskExtraction    string
 	ReminderBlocks    int
 	ContinuationCalls []string
+	HandbackAgents    []string
 	ReviewerHandback  string
 	PendingHandback   bool
 	ProtectionReasons []string
@@ -237,10 +238,14 @@ func parseRequest(raw []byte, imageResolution string) (Request, error) {
 		}
 	}
 	if notificationOnly {
-		if notice.hasNotification && notice.reviewer == "" {
+		if notice.hasNotification && len(notice.peers) == 0 {
 			r.ContinuationCalls = notice.calls
-		} else if len(notice.calls) == 0 {
-			r.ReviewerHandback = notice.reviewer
+		} else if len(notice.calls) == 0 && len(notice.peers) == 1 {
+			r.ReviewerHandback = notice.peers[0]
+		} else if len(notice.calls) == 0 && len(notice.peers) > 1 {
+			r.HandbackAgents = notice.peers
+			r.PendingHandback = true
+			r.ProtectHandbackHistory = true
 		}
 	}
 	// Inspect all fields for cache hints and unsupported server state.

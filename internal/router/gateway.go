@@ -159,7 +159,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResponse(w, map[string]bool{"saved": true})
 	case r.Method == "GET" && r.URL.Path == "/api/info":
-		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": "main-origin-v1", "flash_followups": g.Config.Cooperation.FlashFollowups, "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
+		jsonResponse(w, map[string]any{"mode": g.Config.Mode, "policy_version": g.Config.Policy.Version, "routing_version": RoutingVersion, "allow_text_switch": g.Config.Policy.AllowTextSwitch, "classifier_enabled": g.Config.Classifier.Enabled, "jev_enabled": g.Config.Jev.Enabled, "high_model": g.Config.High.Model, "low_model": g.Config.Low.Model, "exchange_rate": g.Config.Policy.ExchangeRate, "task_summaries_enabled": g.Config.StoreTaskSummaries, "task_summary_chars": TaskSummaryChars, "dashboard_version": RoutingVersion, "flash_followups": g.Config.Cooperation.FlashFollowups, "worker_auxiliary_routing": g.Config.Cooperation.WorkerAuxiliaryRouting, "run_id": g.RunID, "started_at": g.StartedAt, "cooperation_supported": true, "cooperation_default": g.Config.Cooperation.Enabled, "max_executor_requests": g.Config.Cooperation.ExecutorLimit(), "execution_checkpoint": g.Config.Cooperation.CheckpointMode()})
 	default:
 		errorJSON(w, 404, "endpoint not found")
 	}
@@ -247,6 +247,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	}
 	branchKey := session + "\x00" + agent + "\x00" + routingClass
 	if class == "auxiliary" {
+		rec.AuxiliaryKind = auxiliaryKind(rec, req.MaxTokens)
 		branchKey += "\x00" + prompt
 	}
 	b, release := g.Engine.Acquire(branchKey)
@@ -256,6 +257,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 	}
 	if req.CooperationRole == "coordinator" {
 		rec.ReviewerHandback = req.ReviewerHandback
+		rec.HandbackAgents = req.HandbackAgents
 		if len(g.Config.Cooperation.batchTools()) != 0 || g.Config.lockedReviewEnabled() || g.Config.Cooperation.ExecutionCheckpoint != "off" {
 			available := hasAgentTool(req.Fields["tools"])
 			rec.Cooperation.AgentToolAvailable = &available
@@ -345,14 +347,27 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 			}
 		}
 		if skip == "" && !classified {
-			tier, reason, confidence = g.classify(httpReq.Context(), rec, req)
-			classified = true
+			if origin := g.periodicWorkerTier(req, rec); origin != "" {
+				tier, reason, confidence = origin, "worker_auxiliary_route", 1
+				skip = reason
+			} else if rec.Class == "auxiliary" && g.Config.Mode == "auto" && !strings.HasPrefix(rec.Session, "unattributed-") {
+				tier, reason, confidence, classified = g.auxiliaryClassification(httpReq.Context(), rec, req, b)
+				if !classified {
+					skip = "auxiliary_vote_reused"
+				}
+			} else {
+				tier, reason, confidence = g.classify(httpReq.Context(), rec, req)
+				classified = true
+			}
 		}
 		rec.Decision = Decide(g.Config, req, decisionBranch, tier, reason, confidence)
 		rec.Decision.ClassifierSkipReason = skip
 		if classified {
 			rec.Decision.Classifier = "low_model"
 			rec.Decision.ClassifierSkipReason = ""
+		} else if skip == "auxiliary_vote_reused" {
+			rec.Decision.Classifier = "auxiliary_cache"
+			rec.Decision.Reasons = append(rec.Decision.Reasons, skip)
 		} else if reused {
 			rec.Decision.Classifier = "question_review_cache"
 			rec.Decision.Reasons = append(rec.Decision.Reasons, "locked_question_assessment_reused")
@@ -367,7 +382,7 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		if rec.Cooperation != nil && rec.Decision.Selected == "low" && !req.CooperationDelegated {
 			rec.Cooperation.Stage = "direct"
 		}
-		if freshAssessment != nil && rec.Decision.Error == "" && rec.Decision.Selected == "high" {
+		if (freshAssessment != nil || req.ReviewerHandback != "" && decisionBranch.Current == "high") && rec.Decision.Error == "" && rec.Decision.Selected == "high" {
 			if g.tryTextFollowup(w, httpReq, req, &rec, freshAssessment) {
 				return
 			}
@@ -464,6 +479,9 @@ func (g *Gateway) messages(w http.ResponseWriter, httpReq *http.Request) {
 		obs.observeTool = func(call, tool string) {
 			if previous != nil {
 				previous(call, tool)
+			}
+			if tool == "ListAgents" && rec.Cooperation.Role == "coordinator" {
+				rec.Cooperation.StatusPoll = true
 			}
 			if g.trackExecutionCall(rec, tool) {
 				if err := g.Store.bindExecutionCall(rec, call, tool); err != nil {

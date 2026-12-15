@@ -18,6 +18,10 @@ func (g *Gateway) auxiliaryOrigin(req Request, rec Record, b *branch) string {
 			return ""
 		}
 	}
+	return g.liveWorkerTier(rec)
+}
+
+func (g *Gateway) liveWorkerTier(rec Record) string {
 	// Require a successful dispatch from this gateway, same attempt,
 	// exact session, prompt, agent, role and configured model. Reject mixed
 	// origins rather than deriving ownership from the requested alias.

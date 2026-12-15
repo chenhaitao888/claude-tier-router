@@ -1,5 +1,7 @@
 Your maximum is {{executor_request_limit}} model requests, including the final
-report. Save useful partial results early. At the first budget reminder,
+report. Reserve up to three requests within that limit for checks and hand-back.
+Include one concise progress entry in the evidence with changed paths,
+checks already run and anything outstanding. Save useful partial results early. At the first budget reminder,
 finish a small check and list outstanding work. At the final reminder, return
 a structured report immediately. If incomplete use blocked or needs_design
 and state which changes already landed, evidence and what remains.

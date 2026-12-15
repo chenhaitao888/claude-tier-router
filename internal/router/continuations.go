@@ -21,7 +21,7 @@ var notificationCallID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 type continuationNotice struct {
 	calls           []string
 	hasNotification bool
-	reviewer        string
+	peers           []string
 }
 
 // A tool result can accompany a system notification. Require its exact origin
@@ -60,10 +60,10 @@ func (n *continuationNotice) addText(role, text string) bool {
 	text = strings.TrimSpace(text)
 	if role == "user" {
 		if id, extra := splitReviewerHandback(text); id != "" {
-			if extra != "" || n.reviewer != "" {
+			if extra != "" || len(n.peers) >= maxNotificationCalls {
 				return false
 			}
-			n.reviewer = id
+			n.peers = append(n.peers, id)
 			return true
 		}
 	}
@@ -170,7 +170,7 @@ func (s *Store) startRequest(r Record, calls []string) error {
 		r.Class != "main" || r.Agent != "" || r.Prompt == "" || strings.HasPrefix(r.Session, "unattributed-") {
 		return s.Save(r)
 	}
-	if len(calls) == 0 {
+	if len(calls) == 0 && len(r.HandbackAgents) == 0 {
 		if err := s.Save(r); err != nil {
 			return err
 		}
@@ -189,12 +189,17 @@ func (s *Store) startRequest(r Record, calls []string) error {
 	if err := saveRecord(ctx, tx, r); err != nil {
 		return err
 	}
-	if err := bindTaskContinuation(tx, r, calls); err != nil {
-		return err
+	if len(r.HandbackAgents) > 1 {
+		calls = verifiedPeerCalls(tx, r)
+	}
+	if len(calls) > 0 {
+		if err := bindTaskContinuation(tx, r, calls); err != nil {
+			return err
+		}
 	}
 	// A worker Stop can arrive before the notification links this wake-up.
 	rows, err := tx.Query(`SELECT agent FROM cooperation_runs WHERE session=? AND prompt=?
-		AND json_extract(payload,'$.role')='executor' AND json_extract(payload,'$.stop_without_start')=1`, r.Session, r.Prompt)
+		AND json_extract(payload,'$.stop_without_start')=1`, r.Session, r.Prompt)
 	if err != nil {
 		return err
 	}
@@ -252,5 +257,9 @@ func bindTaskContinuation(tx *sql.Tx, r Record, calls []string) error {
 		root = origin
 	}
 	_, err := tx.Exec("INSERT INTO task_continuations(session,prompt,root) VALUES(?,?,?)", session, prompt, root)
+	if err == nil && len(r.HandbackAgents) > 1 {
+		// Children may already refer to the group while its last Stop was pending.
+		_, err = tx.Exec("UPDATE task_continuations SET root=? WHERE session=? AND root=?", root, session, prompt)
+	}
 	return err
 }

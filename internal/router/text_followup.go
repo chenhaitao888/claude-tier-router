@@ -135,6 +135,14 @@ func (g *Gateway) textFollowupRequest(req Request, kind string) (Request, bool) 
 		req.ProtectHandbackHistory || len(req.ContinuationCalls) != 0 || !req.Protected {
 		return Request{}, false
 	}
+	turns := visibleConversation(req, kind == "recap")
+	if len(turns) == 0 {
+		return Request{}, false
+	}
+	return g.isolatedRequest(req, kind, turns, answerInstruction)
+}
+
+func (g *Gateway) isolatedRequest(req Request, kind string, turns []visibleTurn, instruction string) (Request, bool) {
 	for _, feature := range req.ProtectionReasons {
 		if feature != "thinking" && feature != "redacted_thinking" {
 			return Request{}, false
@@ -150,10 +158,6 @@ func (g *Gateway) textFollowupRequest(req Request, kind string) (Request, bool) 
 	}
 	var output struct{ Format json.RawMessage }
 	if raw := req.Fields["output_config"]; raw != nil && (json.Unmarshal(raw, &output) != nil || output.Format != nil) {
-		return Request{}, false
-	}
-	turns := visibleConversation(req, kind == "recap")
-	if len(turns) == 0 {
 		return Request{}, false
 	}
 	input, _ := json.Marshal(map[string]any{"operation": kind, "conversation": turns})
@@ -186,7 +190,7 @@ func (g *Gateway) textFollowupRequest(req Request, kind string) (Request, bool) 
 			return Request{}, false
 		}
 	}
-	payload["system"] = append(system, map[string]string{"type": "text", "text": answerInstruction})
+	payload["system"] = append(system, map[string]string{"type": "text", "text": instruction})
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return Request{}, false
@@ -199,7 +203,18 @@ func (g *Gateway) textFollowupRequest(req Request, kind string) (Request, bool) 
 // the parent dispatch separately with the same prompt and a new request ID.
 func (g *Gateway) tryTextFollowup(w http.ResponseWriter, httpReq *http.Request, req Request, rec *Record, q *QuestionReview) bool {
 	kind := followupKind(req.CurrentUserText, q)
-	projected, ok := g.textFollowupRequest(req, kind)
+	var projected Request
+	var ok bool
+	var confidence float64
+	if req.ReviewerHandback != "" {
+		kind, confidence = "async_format", 1
+		projected, ok = g.asyncFormatRequest(req, *rec)
+	} else {
+		projected, ok = g.textFollowupRequest(req, kind)
+		if q != nil {
+			confidence = q.Confidence
+		}
+	}
 	if httpReq.Context().Err() != nil {
 		rec.Error, rec.CostStatus = "client_canceled", "not_dispatched"
 		return true
@@ -207,16 +222,25 @@ func (g *Gateway) tryTextFollowup(w http.ResponseWriter, httpReq *http.Request, 
 	if !ok {
 		return false
 	}
-	decision := decideWithParent(g.Config, projected, &branch{Current: "high"}, "low", "isolated_"+kind, q.Confidence, &rec.Decision)
+	decision := decideWithParent(g.Config, projected, &branch{Current: "high"}, "low", "isolated_"+kind, confidence, &rec.Decision)
 	if decision.Error != "" || decision.Selected != "low" {
 		return false
 	}
-	decision.Classifier = "low_model"
-	decision.TaskChars = utf8.RuneCountInString(req.CurrentUserText)
-	decision.TaskExtraction = "visible_text_followup"
+	if kind == "async_format" {
+		decision.Classifier = "cooperation"
+		decision.TaskExtraction = "verified_async_report"
+	} else {
+		decision.Classifier = "low_model"
+		decision.TaskChars = utf8.RuneCountInString(req.CurrentUserText)
+		decision.TaskExtraction = "visible_text_followup"
+	}
 	attempt := *rec
 	trace := *rec.Cooperation
 	trace.Stage, trace.TextAnswer = "direct", kind
+	if kind == "async_format" {
+		trace.Stage = "delivery"
+		trace.Followup = formatResults
+	}
 	attempt.Cooperation = &trace
 	attempt.Decision = decision
 	attempt.Actual, attempt.Model = "low", g.Config.Low.Model

@@ -1,4 +1,18 @@
-Router cooperation mode (version 9)
+Router cooperation mode (version 10)
+
+For long work, group related changes and targeted checks into milestones.
+Have each worker return one short progress entry with the evidence, files
+changed and remaining checks. Consolidate entries at a milestone. Do not
+launch a separate worker per log entry. Reuse successful checks for the
+same revision and inputs. Run combined regressions at integration points,
+after relevant changes, or when required by the user or review.
+Keep a short handoff summary at each milestone: decisions, completed work,
+remaining items, pending agent IDs and tests. Preserve the user's scope.
+An async_launched result means the worker is still pending. Continue
+independent work or yield for the hand-back or completion notification.
+Do not loop on ListAgents. Unless the user requests status or a failure
+requires intervention, allow at least a minute between fallback checks.
+Never re-launch work solely because the completion message is delayed.
 
 Use the user's language for progress updates and the final response.
 For a scoped change to an existing architecture, identify the matching

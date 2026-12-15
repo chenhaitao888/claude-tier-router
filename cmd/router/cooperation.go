@@ -147,7 +147,7 @@ func cooperativeLaunch(args []string, settings map[string]json.RawMessage, addre
 		}
 	}
 	for event, matcher := range map[string]string{
-		"PreToolUse": "^(Read|Bash|Grep|Glob|Edit|Write|ToolSearch|ExitPlanMode|mcp__.+)$", "PostToolUse": "^SubagentHandback$",
+		"PreToolUse": "^(Read|Bash|Grep|Glob|Edit|Write|ToolSearch|ExitPlanMode|Monitor|ListAgents|mcp__.+)$", "PostToolUse": "^SubagentHandback$",
 	} {
 		group, _ := json.Marshal(map[string]any{"matcher": matcher, "hooks": []any{map[string]any{
 			"type": "http", "url": address + router.ExecutionHookPath, "timeout": 5,

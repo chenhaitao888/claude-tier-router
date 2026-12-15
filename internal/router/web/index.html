@@ -89,11 +89,12 @@ main>.section{margin-top:0}
 <div class="card"><div class="label">廉价 / 高级 · 请求占比</div><div class="value" id="split">—</div><div class="bar"><span id="mix" style="width:0%"></span></div><div class="sub" id="classifier">分类器开销独立记录</div></div>
 <div class="card"><div class="label">人工验收 · 通过 / 失败</div><div class="value" id="quality">—</div><div class="sub" id="unrated">未评估的任务保持未知</div></div>
 </div>
-<section class="section" aria-labelledby="usage-heading"><div class="section-head"><div><h2 id="usage-heading">模型使用占比</h2><span class="sub">价格未知、公司套餐同样可统计</span></div><select id="usage-scope" class="usage-scope" aria-label="用量统计范围"><option value="all">全部任务请求</option><option value="main">主任务与子代理</option><option value="background">后台辅助与压缩</option><option value="classifier">路由分类器</option></select></div>
+<section class="section" aria-labelledby="usage-heading"><div class="section-head"><div><h2 id="usage-heading">模型使用占比</h2><span class="sub">价格未知、公司套餐同样可统计</span></div><select id="usage-scope" class="usage-scope" aria-label="用量统计范围"><option value="all">全部推理请求（不含分类）</option><option value="main">主任务与子代理</option><option value="parent">仅主会话</option><option value="executor">执行器</option><option value="reviewer">独立复核</option><option value="background">后台辅助与压缩</option><option value="auxiliary">仅后台辅助</option><option value="permission_candidate">后台 · 疑似权限判断</option><option value="worker_periodic_candidate">后台 · 疑似代理周期请求</option><option value="compaction">上下文压缩</option><option value="poll">主会话 · 含状态查询</option><option value="classifier">路由分类器</option></select></div>
 <div class="share-grid"><div><div class="label">请求次数占比</div><div class="share-track" role="img" id="request-share-chart"><span class="share-high" id="request-high-bar"></span><span class="share-low" id="request-low-bar"></span></div><div class="share-legend"><span class="high-label" id="request-high-label">高级 —</span><span class="low-label" id="request-low-label">廉价 —</span></div></div>
 <div><div class="label">总 token 占比</div><div class="share-track" role="img" id="token-share-chart"><span class="share-high" id="token-high-bar"></span><span class="share-low" id="token-low-bar"></span></div><div class="share-legend"><span class="high-label" id="token-high-label">高级 —</span><span class="low-label" id="token-low-label">廉价 —</span></div></div></div>
 <div class="scroll"><table><thead><tr><th>模型档位</th><th>请求数 / 占比</th><th>输入 tokens（含缓存）</th><th>其中缓存读 / 写</th><th>输出 tokens</th><th>总 tokens / 占比</th></tr></thead><tbody id="usage-rows"></tbody></table></div>
-<div class="summary-hint" id="usage-coverage">连接后显示统计。</div><div class="usage-note">总 token = 普通输入 + 缓存读取 + 缓存写入 + 输出。仅使用响应完整且四项用量齐全的请求计算 token 占比；请求次数仍包含失败和中断的调用。占比表示 API 使用量，不等于套餐额度或费用占比。</div></section>
+<div class="summary-hint" id="usage-reported"></div>
+<div class="summary-hint" id="usage-coverage">连接后显示统计。</div><div class="usage-note">表格的 token 只统计完整响应中四项齐全的样本。缺少用量时另列已上报的输入和输出，隐藏跨模型 token 占比。后台用途根据请求特征推测。状态查询统计升级后含 ListAgents 的请求，可能同时执行其他工具。各细分范围会重叠。</div></section>
 </div>
 <section class="section" data-view="jev" aria-labelledby="jev-heading" hidden><div class="section-head"><h1 tabindex="-1" id="jev-heading">Jev 路由对照</h1><span class="sub" id="jev-enabled"></span></div>
 <div class="quality-controls"><label>统计范围 <select id="jev-scope"><option value="current">本次启动</option><option value="all">全部历史</option></select></label><label>样本列表 <select id="jev-filter"><option value="all">全部样本</option><option value="disagreement">建议有分歧</option><option value="unlabeled">待标注</option></select></label></div>
@@ -239,7 +240,7 @@ const cooperationOutcomes={running:'执行中 / 尚未回报',completed:'执行�
 const followupLabels={judgment:'后续仍需分析或验收',running:'仍有子代理运行中',needs_design:'执行方交回待决事项',changes_required:'验收要求修改',blocked:'子任务受阻',unstructured:'子任务回报无法识别',unresolved_report:'回报缺少检查或仍有待解决事项',missing_report:'缺少子任务状态',unexpected_result:'回报与预定收尾步骤不符',unconfirmed_step:'本轮没有匹配的交接计划',tool_error:'本轮工具执行失败',content_capability:'本轮内容需要高级档能力'};
 cooperationOutcomes.budget_exhausted='已达执行预算上限';
 followupLabels.budget_exhausted='执行预算已用完，需检查部分成果';
-const checkpointLabels={read_suggest:'已提示委派只读取证',read_handoff:'已暂停一次只读调用并提示委派',plan_suggest:'已提示按计划拆分执行',plan_exit_suggest:'已提示检查方案交接',write_suggest:'首次写入已提示委派',write_handoff:'首次写入已暂停并提示交接',write_retry_handoff:'原样重试写入，已再次提示交接',recovery_suggest:'失败后已提示核对进度并缩小任务'};
+const checkpointLabels={context_70_suggest:'上下文估算达 70%，已提示整理进度',context_90_suggest:'上下文估算达 90%，已提示整理进度',read_suggest:'已提示委派只读取证',read_handoff:'已暂停一轮只读调用并提示委派',plan_suggest:'已提示按计划拆分执行',plan_exit_suggest:'已提示检查方案交接',write_suggest:'首次写入已提示委派',write_handoff:'首次写入已暂停并提示交接',write_retry_handoff:'原样重试写入，已再次提示交接',recovery_suggest:'失败后已提示核对进度并缩小任务'};
 function delegationCheckText(task){
  const states={probe:'已观察到首批工具调用',suggest:'已提示委派，工具可继续执行',handoff:'已暂停同一模型回复中的新批次并提示委派',review_hint:'已提醒仅在口径或证据存疑时复核，工具可继续执行',no_agent:'未提供 Agent 工具，主会话可继续'};
  const checks=(task.batch_checks||[]).map(c=>(c.tier==='low'?'低档':'高级档')+' · '+c.tool+' · '+(states[c.state]||c.state)+(c.continued?' · 后续已观察到主会话再次调用':''));
@@ -248,10 +249,11 @@ function delegationCheckText(task){
  return checks.length?' '+checks.join('。')+'。':'';
 }
 function questionReviewText(task){
- const q=task.question_review;
- if(!q)return '';
+ if(task.text_answer==='async_format')return ' Flash 已整理核验过的异步回报。';
  if(task.text_answer==='parent_fallback')return ' Flash 直答未采用，已交回 Opus。';
  if(task.text_answer==='fact'||task.text_answer==='recap')return ' Flash 已根据近期对话直接回答。';
+ const q=task.question_review;
+ if(!q)return '';
  if(!q.recommended)return ' 新问题已重新检查 · '+(q.reason==='pending'?'等待分类结果':'分类信息不足或调用失败')+'。';
  if(q.high_parent){
   const ran=task.cooperation_stages?.execution?.usage?.low?.requests>0;
@@ -273,7 +275,7 @@ function renderCooperation(current=null){
  const stages=(current?current.cooperation_stages:summaryData?.cooperation?.stages)||{};
  const stageRows=$(current?'task-stages':'all-stages').querySelector('tbody');
  stageRows.replaceChildren();
- for(const key of ['coordination','direct','execution','review','delivery','routing']){const s=stages[key];if(!s)continue;const u=s.usage;const tr=document.createElement('tr');cell(tr,stageNames[key]);cell(tr,u.high.requests+' / '+u.low.requests+(s.undispatched_requests?'；未派发 '+s.undispatched_requests:''));cell(tr,pct(u.low.request_share)+' / '+pct(u.low.token_share));cell(tr,u.total_tokens.toLocaleString()+' / '+u.token_requests+' 次完整，'+u.missing_token_requests+' 次不完整');cell(tr,(amounts(s.costs)||'暂无已核算费用')+(s.unknown_cost_requests?'；'+s.unknown_cost_requests+' 次费用未知':''),'why');cell(tr,(s.request_duration_ms/1000).toFixed(2)+'s');stageRows.append(tr)}
+ for(const key of ['coordination','direct','execution','review','delivery','routing']){const s=stages[key];if(!s)continue;const u=s.usage;const tr=document.createElement('tr');cell(tr,stageNames[key]);cell(tr,u.high.requests+' / '+u.low.requests+(s.undispatched_requests?'；未派发 '+s.undispatched_requests:''));cell(tr,pct(u.low.request_share)+' / '+pct(u.missing_token_requests?null:u.low.token_share));cell(tr,u.total_tokens.toLocaleString()+' / '+u.token_requests+' 次完整，'+u.missing_token_requests+' 次不完整');cell(tr,(amounts(s.costs)||'暂无已核算费用')+(s.unknown_cost_requests?'；'+s.unknown_cost_requests+' 次费用未知':''),'why');cell(tr,(s.request_duration_ms/1000).toFixed(2)+'s');stageRows.append(tr)}
  if(current){
   $('cooperation-agents').replaceChildren();const runs=current.cooperation_runs||[];for(const run of runs){const tr=document.createElement('tr');cell(tr,run.agent_id.slice(0,12)+' / '+(run.role==='executor'?'执行':'验收'));cell(tr,runStatusLabel(run));cell(tr,new Date(run.updated_at).toLocaleString());cell(tr,run.needs_design_reports+' / '+run.changes_required_reports);$('cooperation-agents').append(tr)}
   $('task-cooperation-summary').textContent=runs.length+' 个已关联子代理；人工验收：'+outcomeLabel(current.feedback?.outcome)+'。这里展示整次提问的协作记录。'+(!runs.length&&!stages.execution&&!stages.review&&(stages.coordination||stages.direct)?' 尚未观察到执行或验收子代理；启用协作模式不等于已经委派，未委派的具体原因无法从账本判断。':'')+delegationCheckText(current)+questionReviewText(current);
@@ -359,6 +361,9 @@ function originLabel(r){
  return r.restored_history_tier?'已从账本恢复 '+tier(r.restored_history_tier)+' 主会话 · ':'';
 }
 function executionLabel(r){
+ if(r.cooperation?.status_poll)return '包含代理状态查询 · ';
+ if(r.auxiliary_kind==='permission_candidate')return '疑似权限判断 · ';
+ if(r.auxiliary_kind==='worker_periodic_candidate')return '疑似代理周期请求 · ';
  const c=r.cooperation;
  if(c?.text_answer==='need_context')return '已有文字不足 · ';
  if(c?.text_answer==='failed')return '直答失败 · ';
@@ -465,21 +470,29 @@ for(const [kind,load] of Object.entries({tasks:loadTasks,records:loadRecords,jev
  $(kind+'-next').onclick=()=>{paging[kind].page=Math.min(paging[kind].total_pages,paging[kind].page+1);change()};renderPager(kind);
 }
 
-const cooperationReasons={cooperation_read_handoff:'只读取证已暂停，主模型安排交接',isolated_fact:'Flash 单独回答事实追问',isolated_recap:'Flash 汇总已确认结论',summary_requires_judgment:'汇总涉及新判断',text_followup_fallback:'Flash 直答未采用，转回 Opus',cooperation_write_handoff:'写入已暂停，主模型安排执行',cooperation_write_retry:'重复写入已暂停，主模型处理交接',cooperation_check_edits:'范围明确的修改已写入，建议低档执行检查',cooperation_review_checks:'写入后的命令已返回，主模型复核结果',auxiliary_worker_history:'后台请求沿用已核实的子代理历史模型',reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
+const cooperationReasons={isolated_async_format:'已核验异步回报，Flash 单独整理结果',worker_auxiliary_route:'已核对子代理来源，按原档位推荐',auxiliary_vote_reused:'相同后台请求复用分类建议',cooperation_read_handoff:'只读取证已暂停，主模型安排交接',isolated_fact:'Flash 单独回答事实追问',isolated_recap:'Flash 汇总已确认结论',summary_requires_judgment:'汇总涉及新判断',text_followup_fallback:'Flash 直答未采用，转回 Opus',cooperation_write_handoff:'写入已暂停，主模型安排执行',cooperation_write_retry:'重复写入已暂停，主模型处理交接',cooperation_check_edits:'范围明确的修改已写入，建议低档执行检查',cooperation_review_checks:'写入后的命令已返回，主模型复核结果',auxiliary_worker_history:'后台请求沿用已核实的子代理历史模型',reviewer_handback_coordination:'子代理回传由主会话统筹',cooperation_executor:'明确执行任务交给 Flash',cooperation_reviewer:'独立验收交给 Opus',cooperation_format_results:'剩余工作是整理已确认的结果',cooperation_write_approved:'剩余工作是写入已确认的正文',cooperation_coordination:'委派后由高级档统筹',cooperation_coordination_overrides_thinking:'统筹优先使用 Opus',cooperation_dedicated_branch:'独立子代理保持指定模型',cooperation_role:'已有协作角色，无需再分类',cooperation_executor_budget:'达到执行请求上限，交回主会话',cooperation_identity_invalid:'协作身份或原问题关联缺失',cooperation_history_conflict:'协作历史模型冲突',cooperation_ledger_unavailable:'协作统计不可用'};
 function renderUsage(){
  const scope=summaryData?.usage_scopes?.[$('usage-scope').value];if(!scope)return;
  $('usage-rows').replaceChildren();
+ const reported=[];
+ const share=(m,kind)=>kind==='token'&&scope.missing_token_requests?null:m[kind+'_share'];
  for(const [name,label] of [['high','高级模型'],['low','廉价模型']]){
   const m=scope[name];const tr=document.createElement('tr');cell(tr,label,name==='high'?'high-label':'low-label');
+  const u=m.reported;
+  if(m.missing_token_requests && (u?.input_samples || u?.output_samples || u?.cache_samples)){
+   const field=(n,samples)=>samples?n.toLocaleString()+'（'+samples+' 次）':'未知';
+   reported.push(label+'已上报输入 '+field(u.input,u.input_samples)+'、输出 '+field(u.output,u.output_samples)+'，'+u.cache_samples+' 次同时上报缓存读写。已含表格中的完整样本，缺失部分费用未知。');
+  }
   const count=n=>m.missing_token_requests&&!m.token_requests?'未知':n.toLocaleString();
-  cell(tr,m.requests.toLocaleString()+' / '+pct(m.request_share));cell(tr,count(m.input_tokens));cell(tr,count(m.cache_read_tokens)+' / '+count(m.cache_write_tokens));cell(tr,count(m.output_tokens));cell(tr,count(m.total_tokens)+' / '+pct(m.token_share));$('usage-rows').append(tr);
+  cell(tr,m.requests.toLocaleString()+' / '+pct(m.request_share));cell(tr,count(m.input_tokens));cell(tr,count(m.cache_read_tokens)+' / '+count(m.cache_write_tokens));cell(tr,count(m.output_tokens));cell(tr,count(m.total_tokens)+' / '+pct(share(m,'token')));$('usage-rows').append(tr);
   for(const kind of ['request','token']){
-   const share=m[kind+'_share'];$(kind+'-'+name+'-bar').style.width=(share==null?0:share*100)+'%';
-   $(kind+'-'+name+'-label').textContent=label+' '+pct(share);
+   const ratio=share(m,kind);$(kind+'-'+name+'-bar').style.width=(ratio==null?0:ratio*100)+'%';
+   $(kind+'-'+name+'-label').textContent=label+' '+pct(ratio);
   }
  }
  for(const kind of ['request','token'])$(kind+'-share-chart').setAttribute('aria-label',$(''+kind+'-high-label').textContent+'，'+$(kind+'-low-label').textContent);
- $('usage-coverage').textContent=scope.requests+' 次已分配模型的请求 · '+scope.total_tokens.toLocaleString()+' tokens · 用量完整 '+scope.token_requests+'/'+scope.requests+' 次'+(scope.missing_token_requests?'；'+scope.missing_token_requests+' 次用量不完整，未计入 token 占比':'')+(summaryData.undispatched_requests?'；另有 '+summaryData.undispatched_requests+' 次未派发请求，不计入占比':'');
+ $('usage-reported').textContent=reported.join(' ');
+ $('usage-coverage').textContent=scope.requests+' 次已分配模型的请求 · '+scope.total_tokens.toLocaleString()+' tokens（完整样本） · 用量完整 '+scope.token_requests+'/'+scope.requests+' 次'+(scope.missing_token_requests?'；'+scope.missing_token_requests+' 次用量不完整，暂不显示 token 占比':'')+(summaryData.undispatched_requests?'；另有 '+summaryData.undispatched_requests+' 次未派发请求，不计入占比':'');
 }
 
 function renderCriteria(saved=[]){

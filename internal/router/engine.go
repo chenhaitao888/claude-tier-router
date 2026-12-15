@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const RoutingVersion = "main-origin-v1"
+const RoutingVersion = "long-session-v2"
 
 type Decision struct {
 	RoutingVersion         string          `json:"routing_version,omitempty"`
@@ -49,12 +49,13 @@ type cacheEntry struct {
 	At     time.Time
 }
 type branch struct {
-	mu      sync.Mutex
-	Current string
-	Cache   map[string][]cacheEntry
-	Shapes  map[string]map[string]string
-	Last    time.Time
-	refs    int
+	auxiliaryVote auxiliaryVote
+	mu            sync.Mutex
+	Current       string
+	Cache         map[string][]cacheEntry
+	Shapes        map[string]map[string]string
+	Last          time.Time
+	refs          int
 }
 type Engine struct {
 	mu       sync.Mutex

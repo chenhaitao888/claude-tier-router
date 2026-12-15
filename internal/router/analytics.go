@@ -5,17 +5,52 @@ import (
 	"strings"
 )
 
+// Reported fields are cumulative, including complete four-field samples.
+// Keep partial amounts out of cost calculations and legacy share denominators.
+type ReportedUsage struct {
+	Input         int64 `json:"input"`
+	Output        int64 `json:"output"`
+	Read          int64 `json:"read"`
+	Write         int64 `json:"write"`
+	Samples       int   `json:"samples"`
+	InputSamples  int   `json:"input_samples"`
+	OutputSamples int   `json:"output_samples"`
+	CacheSamples  int   `json:"cache_samples"`
+}
+
+func (r *ReportedUsage) add(u Usage) {
+	input := u.Input != nil && *u.Input >= 0
+	output := u.Output != nil && *u.Output >= 0
+	if input {
+		r.Input += *u.Input
+		r.InputSamples++
+	}
+	if output {
+		r.Output += *u.Output
+		r.OutputSamples++
+	}
+	if input && output {
+		r.Samples++
+	}
+	if u.Read != nil && u.Write != nil && *u.Read >= 0 && *u.Write >= 0 {
+		r.Read += *u.Read
+		r.Write += *u.Write
+		r.CacheSamples++
+	}
+}
+
 type ModelUsage struct {
-	Requests             int      `json:"requests"`
-	TokenRequests        int      `json:"token_requests"`
-	MissingTokenRequests int      `json:"missing_token_requests"`
-	Input                int64    `json:"input_tokens"`
-	Output               int64    `json:"output_tokens"`
-	CacheRead            int64    `json:"cache_read_tokens"`
-	CacheWrite           int64    `json:"cache_write_tokens"`
-	Total                int64    `json:"total_tokens"`
-	RequestShare         *float64 `json:"request_share"`
-	TokenShare           *float64 `json:"token_share"`
+	Reported             ReportedUsage `json:"reported"`
+	Requests             int           `json:"requests"`
+	TokenRequests        int           `json:"token_requests"`
+	MissingTokenRequests int           `json:"missing_token_requests"`
+	Input                int64         `json:"input_tokens"`
+	Output               int64         `json:"output_tokens"`
+	CacheRead            int64         `json:"cache_read_tokens"`
+	CacheWrite           int64         `json:"cache_write_tokens"`
+	Total                int64         `json:"total_tokens"`
+	RequestShare         *float64      `json:"request_share"`
+	TokenShare           *float64      `json:"token_share"`
 }
 type UsageScope struct {
 	Requests             int        `json:"requests"`
@@ -38,6 +73,9 @@ func (s *UsageScope) add(r Record) {
 	}
 	s.Requests++
 	bucket.Requests++
+	if r.Complete {
+		bucket.Reported.add(r.Usage)
+	}
 	if !r.Complete || !r.Usage.HasAllTokens() {
 		s.MissingTokenRequests++
 		bucket.MissingTokenRequests++
@@ -236,6 +274,9 @@ func (s *Store) Summary(configs ...Config) (Summary, error) {
 		Scopes:        map[string]*UsageScope{"all": {}, "main": {}, "background": {}, "classifier": {}},
 		RoutingHealth: newRoutingHealth(),
 	}
+	for _, key := range []string{"parent", "executor", "reviewer", "auxiliary", "compaction", "permission_candidate", "worker_periodic_candidate", "poll"} {
+		out.Scopes[key] = &UsageScope{}
+	}
 	rows, err := s.read.Query("SELECT payload,root_prompt FROM task_record_roots")
 	if err != nil {
 		return out, err
@@ -294,6 +335,28 @@ func (s *Store) Summary(configs ...Config) (Summary, error) {
 			scope = "background"
 		}
 		out.Scopes[scope].add(r)
+		switch r.Class {
+		case "auxiliary":
+			out.Scopes["auxiliary"].add(r)
+			kind := r.AuxiliaryKind
+			if kind == "" && r.Decision.ContextBudget != nil {
+				kind = auxiliaryKind(r, r.Decision.ContextBudget.ReservedOutput)
+			}
+			if kind == "permission_candidate" || kind == "worker_periodic_candidate" {
+				out.Scopes[kind].add(r)
+			}
+		case "compaction":
+			out.Scopes["compaction"].add(r)
+		case "main":
+			out.Scopes["parent"].add(r)
+			if r.Cooperation != nil && r.Cooperation.StatusPoll {
+				out.Scopes["poll"].add(r)
+			}
+		case "subagent":
+			if r.Cooperation != nil && (r.Cooperation.Role == "executor" || r.Cooperation.Role == "reviewer") {
+				out.Scopes[r.Cooperation.Role].add(r)
+			}
+		}
 		out.CacheRead += num(r.Usage.Read)
 		out.InputTotal += r.Usage.TotalInput()
 		out.OutputTotal += num(r.Usage.Output)

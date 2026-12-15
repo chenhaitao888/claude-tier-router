@@ -30,7 +30,7 @@ type agentReturnEvent struct {
 
 func (s *Store) bindAgentReturn(session, prompt, parentAgent string, e agentReturnEvent) error {
 	if parentAgent != "" || session == "" || prompt == "" || e.Call == "" || len(e.Call) > 200 ||
-		(e.Tool != "Agent" && e.Tool != "Task") || e.Input.Background {
+		(e.Tool != "Agent" && e.Tool != "Task") || len(session) > 200 || len(prompt) > 200 {
 		return nil
 	}
 	role := cooperationRole(e.Input.Type)
@@ -40,8 +40,9 @@ func (s *Store) bindAgentReturn(session, prompt, parentAgent string, e agentRetu
 	var returned struct {
 		Agent  string `json:"agentId"`
 		Status string `json:"status"`
+		Async  bool   `json:"isAsync"`
 	}
-	if json.Unmarshal(e.Response, &returned) != nil || returned.Agent == "" || returned.Status != "completed" {
+	if json.Unmarshal(e.Response, &returned) != nil || returned.Agent == "" || len(returned.Agent) > 200 {
 		return nil
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(e.Input.Prompt), "\n")
@@ -51,6 +52,13 @@ func (s *Store) bindAgentReturn(session, prompt, parentAgent string, e agentRetu
 		plan = formatResults
 	case "Router-Next: write_approved":
 		plan = writeApproved
+	}
+	// Claude can launch asynchronously even when run_in_background is absent.
+	if returned.Status == "async_launched" {
+		return s.bindAsyncLaunch(session, prompt, returned.Agent, role, e.Call, e.Tool, plan)
+	}
+	if returned.Status != "completed" || returned.Async || e.Input.Background {
+		return nil
 	}
 	// Only bind a fresh run, once. Unknown/old clients and resumed workers
 	// remain eligible for ordinary high-tier coordination.
@@ -116,7 +124,8 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 		WHERE h.session=?1 AND h.owner_prompt<>''`
 	queryWorkers := func(scope string) (*sql.Rows, error) {
 		return s.db.Query(`WITH RECURSIVE scope(prompt) AS (`+scope+`),
-		frame(frame_row,agent,started) AS (SELECT rowid,COALESCE(json_extract(payload,'$.reviewer_handback_agent_id'),''),started FROM records
+		frame(frame_row,agent,started,grouped) AS (SELECT rowid,COALESCE(json_extract(payload,'$.reviewer_handback_agent_id'),''),started,
+			json_array_length(payload,'$.handback_agent_ids')>1 FROM records
 			WHERE session=?1 AND prompt=?2 AND kind='inference' AND
 			COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1),
 		possible_roles(role) AS (
@@ -134,17 +143,17 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 				AND (cr.agent IS NULL OR (json_extract(cr.payload,'$.status')='running'
 					AND json_extract(cr.payload,'$.role')=json_extract(r.payload,'$.cooperation.role')
 					AND (json_extract(cr.payload,'$.attempts')=1 OR julianday(r.started)>=julianday(json_extract(cr.payload,'$.updated_at')))))
-		), state(frame_agent,frame_at,frame_reviewer,verified) AS (SELECT
+		), state(frame_agent,frame_at,frame_reviewer,verified,grouped) AS (SELECT
 			COALESCE((SELECT agent FROM frame),''),COALESCE((SELECT started FROM frame),''),
 			(SELECT COUNT(*)=1 AND COALESCE(MIN(role),'')='reviewer' FROM possible_roles),
-			EXISTS(SELECT 1 FROM scope WHERE prompt<>?2)),
+			EXISTS(SELECT 1 FROM scope WHERE prompt<>?2),COALESCE((SELECT grouped FROM frame),0)),
 		sources(prompt,agent,dispatched) AS (
 			SELECT prompt,agent,0 FROM cooperation_runs WHERE session=?1 AND prompt IN scope
 			UNION ALL SELECT prompt,json_extract(payload,'$.agent_id'),json_extract(payload,'$.actual_tier') IN ('high','low')
 			FROM records WHERE session=?1 AND prompt IN scope AND kind='inference'
 			AND json_extract(payload,'$.cooperation.role') IN ('executor','reviewer')
 		), workers AS (SELECT prompt,agent,MAX(dispatched) dispatched FROM sources GROUP BY prompt,agent)
-		SELECT state.frame_agent,state.frame_at,state.frame_reviewer,state.verified,workers.agent,COALESCE(workers.dispatched,0),r.payload FROM state LEFT JOIN workers ON 1
+		SELECT state.frame_agent,state.frame_at,state.frame_reviewer,state.verified,state.grouped,workers.agent,COALESCE(workers.dispatched,0),r.payload FROM state LEFT JOIN workers ON 1
 		LEFT JOIN cooperation_runs r ON r.session=?1 AND r.prompt=workers.prompt AND r.agent=workers.agent
 		ORDER BY workers.prompt,workers.agent`, rec.Session, rec.Prompt)
 	}
@@ -165,11 +174,11 @@ func (s *Store) coordinatorFollowup(req *Request, rec *Record) error {
 	for rows.Next() {
 		var raw, agent sql.NullString
 		var frameAgent, frameAt string
-		var frameReviewer, verified, dispatched bool
-		if err = rows.Scan(&frameAgent, &frameAt, &frameReviewer, &verified, &agent, &dispatched, &raw); err != nil {
+		var frameReviewer, verified, grouped, dispatched bool
+		if err = rows.Scan(&frameAgent, &frameAt, &frameReviewer, &verified, &grouped, &agent, &dispatched, &raw); err != nil {
 			return err
 		}
-		if frameAgent != "" || verified {
+		if frameAgent != "" || verified || grouped {
 			req.ProtectHandbackHistory = true
 		}
 		// Only an unambiguous reviewer role enables the time-limited routing hint.

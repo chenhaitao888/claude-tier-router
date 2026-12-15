@@ -17,6 +17,7 @@ const ExecutorModel = "router-executor"
 const ReviewerModel = "router-reviewer"
 
 type CooperationTrace struct {
+	StatusPoll           bool   `json:"status_poll,omitempty"`
 	Role                 string `json:"role"`
 	Stage                string `json:"stage"`
 	Attribution          string `json:"attribution"`
@@ -39,6 +40,8 @@ type CooperationRun struct {
 	Role             string    `json:"role"`
 	Status           string    `json:"status"`
 	LinkedStops      []string  `json:"linked_stop_prompts,omitempty"`
+	ReportCall       string    `json:"report_call,omitempty"`
+	ReportDigest     string    `json:"report_digest,omitempty"`
 	AsyncStatus      string    `json:"async_status,omitempty"`
 	Started          time.Time `json:"started_at"`
 	Updated          time.Time `json:"updated_at"`
@@ -217,7 +220,7 @@ func (s *Store) writeCooperationEvent(next CooperationRun, event string) error {
 			}
 			run.Attempts++
 			run.StopWithoutStart = false
-			run.ToolUseID, run.OnSuccess, run.AsyncStatus = "", "", ""
+			run.ToolUseID, run.OnSuccess, run.AsyncStatus, run.ReportDigest, run.ReportCall = "", "", "", "", ""
 		} else if run.Status != "running" {
 			return nil
 		}
@@ -236,6 +239,11 @@ func (s *Store) writeCooperationEvent(next CooperationRun, event string) error {
 			AND ?3=(SELECT json_extract(payload,'$.reviewer_handback_agent_id') FROM records
 				WHERE session=?1 AND prompt=?2 AND kind='inference' AND
 				COALESCE(json_extract(payload,'$.request_class'),'main') NOT IN ('auxiliary','compaction') ORDER BY rowid LIMIT 1))
+			OR EXISTS(SELECT 1 FROM task_continuations c JOIN records f ON f.rowid=(
+				SELECT MIN(rowid) FROM records WHERE session=?1 AND prompt=?2 AND kind='inference'
+					AND json_extract(payload,'$.request_class')='main')
+				JOIN json_each(f.payload,'$.handback_agent_ids') peer
+				WHERE c.session=?1 AND c.prompt=?2 AND peer.value=?3)
 			OR EXISTS(SELECT 1 FROM cooperation_runs cr, json_each(cr.payload,'$.linked_stop_prompts') consumed
 				WHERE cr.session=?1 AND cr.agent=?3 AND consumed.value=?2)`,
 			next.Session, next.Prompt, next.Agent).Scan(&linked)

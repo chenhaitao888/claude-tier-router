@@ -61,6 +61,10 @@ func (g *Gateway) trackExecutionCall(r Record, tool string) bool {
 		if g.Config.Cooperation.CheckpointMode() == "off" {
 			return false
 		}
+		// Neither status checks nor context reminders require delegation.
+		if tool == "ListAgents" || contextStage(r) != "" {
+			return true
+		}
 		if tool == "Bash" && len(r.Decision.Reasons) > 0 && r.Decision.Reasons[0] == stepCheck {
 			return true
 		}
@@ -136,6 +140,16 @@ func (s *Store) executionSignal(e batchEvent, config CooperationConfig) (string,
 	if r.Cooperation == nil || r.Agent != e.Agent || r.Session != e.Session || root == "" {
 		return "", false, nil
 	}
+	// A parallel notification can change the hook prompt while the worker
+	// continues. Only an advisory budget hint may ignore the current prompt.
+	// The exact tool binding above and the worker's live attempt are mandatory.
+	if r.Cooperation.Role == "executor" && r.Actual == "low" && e.Tool != "SubagentHandback" {
+		if r.Cooperation.WorkerAttempt == 0 && e.Prompt != "" && e.Prompt != r.Prompt {
+			return "", false, nil
+		}
+		hint, err := s.workerHint(e, r)
+		return hint, false, err
+	}
 	if e.Prompt != "" && e.Prompt != r.Prompt {
 		if e.Tool != "SubagentHandback" {
 			return "", false, nil
@@ -148,23 +162,31 @@ func (s *Store) executionSignal(e batchEvent, config CooperationConfig) (string,
 	if r.Cooperation.Role == "executor" && r.Actual == "low" && e.Tool == "SubagentHandback" {
 		return "", false, s.recordExecutorReport(e, r)
 	}
-	if r.Cooperation.Role == "executor" && r.Actual == "low" {
-		hint, err := s.workerHint(e, r)
-		return hint, false, err
-	}
-	if config.CheckpointMode() == "off" || r.Cooperation.Role != "coordinator" ||
-		r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable {
+	if config.CheckpointMode() == "off" || r.Cooperation.Role != "coordinator" {
 		return "", false, nil
+	}
+	if e.Tool == "ListAgents" {
+		return s.pollHint(e, r, root)
+	}
+	if r.Cooperation.AgentToolAvailable == nil || !*r.Cooperation.AgentToolAvailable ||
+		r.Cooperation.Stage == "delivery" || e.Tool == "Monitor" {
+		return s.contextHint(e, r, root)
 	}
 	if r.Actual == "low" {
 		// A direct Flash edit still needs a check and subsequent review.
 		// Only high-tier writes can trigger a delegation pause.
 		if r.Cooperation.Stage == "direct" && (e.Tool == "Edit" || e.Tool == "Write") {
-			return "", false, s.markDirectWrite(r.ID, e)
+			if err := s.markDirectWrite(r.ID, e); err != nil {
+				return "", false, err
+			}
 		}
-		return "", false, nil
+		return s.contextHint(e, r, root)
 	}
-	return s.coordinatorCheckpoint(e, r, root, config)
+	hint, pause, err := s.coordinatorCheckpoint(e, r, root, config)
+	if hint != "" || pause || err != nil {
+		return hint, pause, err
+	}
+	return s.contextHint(e, r, root)
 }
 
 func (s *Store) markDirectWrite(request string, e batchEvent) error {
@@ -177,9 +199,14 @@ func (s *Store) workerHint(e batchEvent, r Record) (string, error) {
 	if level == "" {
 		return "", nil
 	}
-	res, err := s.db.Exec(`UPDATE execution_calls SET signal=? WHERE request=? AND call=? AND tool=?
-		AND NOT EXISTS(SELECT 1 FROM execution_calls WHERE request=? AND signal<>'')`,
-		level, r.ID, e.Call, e.Tool, r.ID)
+	// Verify the live attempt and consume the hint in one write so a delayed
+	// hook cannot deliver an old reminder after Stop or a new Start.
+	res, err := s.db.Exec(`UPDATE execution_calls SET signal=?1 WHERE request=?2 AND call=?3 AND tool=?4
+		AND NOT EXISTS(SELECT 1 FROM execution_calls WHERE request=?2 AND signal<>'')
+		AND (?5=0 OR EXISTS(SELECT 1 FROM cooperation_runs WHERE session=?6 AND prompt=?7 AND agent=?8
+			AND json_extract(payload,'$.role')='executor' AND json_extract(payload,'$.status')='running'
+			AND json_extract(payload,'$.attempts')=?5))`,
+		level, r.ID, e.Call, e.Tool, r.Cooperation.WorkerAttempt, r.Session, r.Prompt, r.Agent)
 	if err != nil {
 		return "", err
 	}
@@ -269,13 +296,13 @@ func (s *Store) recordExecutorReport(e batchEvent, r Record) error {
 	}
 	// A Stop updates updated_at. Match the attempt that emitted the tool,
 	// even if PostToolUse arrives later. A missing Start can only be the first.
-	_, err := s.db.Exec(`UPDATE cooperation_runs SET payload=json_set(payload,'$.async_status',?1,
+	_, err := s.db.Exec(`UPDATE cooperation_runs SET payload=json_set(payload,'$.async_status',?1,'$.report_digest',?6,'$.report_call',?7,
 		'$.status',CASE WHEN json_extract(payload,'$.status')='unstructured' THEN ?1 ELSE json_extract(payload,'$.status') END,
 		'$.needs_design_reports',json_extract(payload,'$.needs_design_reports')+
 			CASE WHEN json_extract(payload,'$.status')='unstructured' AND ?1='needs_design' THEN 1 ELSE 0 END)
 		WHERE session=?2 AND prompt=?3 AND agent=?4 AND json_extract(payload,'$.role')='executor'
 			AND json_extract(payload,'$.async_status') IS NULL AND json_extract(payload,'$.status') IN ('running','unstructured')
 			AND json_extract(payload,'$.attempts')=?5`,
-		status, r.Session, r.Prompt, r.Agent, max(1, r.Cooperation.WorkerAttempt))
+		status, r.Session, r.Prompt, r.Agent, max(1, r.Cooperation.WorkerAttempt), asyncReportDigest(in.Message), e.Call)
 	return err
 }

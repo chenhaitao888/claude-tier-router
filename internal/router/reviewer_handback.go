@@ -70,6 +70,12 @@ func (s *Store) reconcileReviewerHandbacks(session, agent string) error {
 	if err != nil {
 		return err
 	}
+	if err := linkFinishedLaunch(tx, session, agent); err != nil {
+		return err
+	}
+	if err := linkPendingPeers(tx, session, agent); err != nil {
+		return err
+	}
 	for {
 		merged, err := reconcileOneHandback(tx, session, agent)
 		if err != nil {
@@ -92,6 +98,10 @@ type handbackMatch struct {
 // children could claim the same attempt, delivery order is not evidence.
 // A candidate from before a resume must not block the newer attempt.
 func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
+	return reconcileCandidate(tx, session, agent, false)
+}
+
+func reconcileCandidate(tx *sql.Tx, session, agent string, linkedOnly bool) (bool, error) {
 	rows, err := tx.Query(`WITH hints(prompt) AS (
 		SELECT prompt FROM records WHERE session=?1 AND kind='inference'
 			AND json_extract(payload,'$.reviewer_handback_agent_id')=?2
@@ -125,7 +135,9 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		(json_extract(r.payload,'$.request_class')='subagent' AND
 		 (json_extract(r.payload,'$.http_status') IS NULL OR json_extract(r.payload,'$.http_status')<>200 OR json_extract(r.payload,'$.complete')=1)))
 	AND ((p.root IS NULL AND p.possible_frame AND (p.frame_row IS NULL OR r.rowid<p.frame_row))
-		OR (json_extract(p.stop,'$.role')='executor' AND COALESCE(p.root,p.prompt)=COALESCE(a.root,o.prompt)))`, session, agent)
+		OR ((json_extract(p.stop,'$.role')='executor' OR EXISTS(SELECT 1 FROM async_launches al
+			WHERE al.session=o.session AND al.prompt=o.prompt AND al.agent=o.agent AND al.role='reviewer'))
+			AND COALESCE(p.root,p.prompt)=COALESCE(a.root,o.prompt)))`, session, agent)
 	if err != nil {
 		return false, err
 	}
@@ -151,7 +163,7 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if m.linked && (m.stop == nil || m.origin.Role != "executor") {
+		if m.linked && m.stop == nil {
 			continue
 		}
 		if m.stop != nil && (m.origin.Started.After(m.stop.Updated) || started.After(m.stop.Updated) || (m.origin.Status == "running" && m.origin.Updated.After(m.stop.Updated))) {
@@ -188,6 +200,9 @@ func reconcileOneHandback(tx *sql.Tx, session, agent string) (bool, error) {
 		if ownersPerChild[k.child] != 1 || childrenPerOwner[k.owner] != 1 || (!m.frame && !m.linked) || m.stop == nil || !m.success || m.origin.Status != "running" {
 			continue
 		}
+		if linkedOnly && !m.linked {
+			continue
+		}
 		return true, mergeHandback(tx, session, agent, m)
 	}
 	return false, nil
@@ -199,12 +214,11 @@ func mergeHandback(tx *sql.Tx, session, agent string, m handbackMatch) error {
 	origin.DeliveryReady, origin.WholeTaskChecked = stop.DeliveryReady, stop.WholeTaskChecked
 	origin.ChangesRequired += stop.ChangesRequired
 	origin.NeedsDesign += stop.NeedsDesign
+	if m.linked {
+		// Remember this Stop across resumes, including verified sibling reviewers.
+		origin.LinkedStops = append(origin.LinkedStops, stop.Prompt)
+	}
 	if origin.Role == "executor" {
-		if m.linked {
-			// A background notification already established this question's root.
-			// Remember the consumed Stop across resumes of the same worker.
-			origin.LinkedStops = append(origin.LinkedStops, stop.Prompt)
-		}
 		// Asynchronous messages never supply a foreground tool receipt.
 		origin.DeliveryReady, origin.WholeTaskChecked = false, false
 		if origin.Status == "unstructured" && origin.AsyncStatus != "" {
@@ -227,16 +241,20 @@ func mergeHandback(tx *sql.Tx, session, agent string, m handbackMatch) error {
 	if m.linked {
 		return nil
 	}
-	if _, err = tx.Exec("INSERT INTO task_continuations(session,prompt,root) VALUES(?,?,?)", session, stop.Prompt, root); err != nil {
+	return linkHandbackRoot(tx, session, agent, stop.Prompt, root, origin.Prompt)
+}
+
+func linkHandbackRoot(tx *sql.Tx, session, agent, child, root, owner string) error {
+	if _, err := tx.Exec("INSERT INTO task_continuations(session,prompt,root) VALUES(?,?,?)", session, child, root); err != nil {
 		return err
 	}
 	// A wake-up can have linked to the provisional child while evidence was pending.
-	if _, err = tx.Exec("UPDATE task_continuations SET root=? WHERE session=? AND root=?", root, session, stop.Prompt); err != nil {
+	if _, err := tx.Exec("UPDATE task_continuations SET root=? WHERE session=? AND root=?", root, session, child); err != nil {
 		return err
 	}
 	res, err := tx.Exec(`INSERT INTO reviewer_handbacks(session,prompt,agent,owner_prompt) VALUES(?,?,?,?)
 		ON CONFLICT(session,prompt) DO UPDATE SET owner_prompt=excluded.owner_prompt
-		WHERE reviewer_handbacks.agent=excluded.agent AND reviewer_handbacks.owner_prompt=''`, session, stop.Prompt, agent, origin.Prompt)
+		WHERE reviewer_handbacks.agent=excluded.agent AND reviewer_handbacks.owner_prompt=''`, session, child, agent, owner)
 	if err != nil {
 		return err
 	}
@@ -244,5 +262,32 @@ func mergeHandback(tx *sql.Tx, session, agent string, m handbackMatch) error {
 	if err == nil && n != 1 {
 		return errors.New("reviewer hand-back mapping conflicts with stored evidence")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// Sibling Stop events can precede the frame that establishes their root.
+	// Retry only already-linked orphans. Never create a new alias recursively.
+	rows, err := tx.Query(`SELECT DISTINCT c.agent FROM cooperation_runs c JOIN task_continuations t USING(session,prompt)
+ WHERE c.session=? AND t.root=? AND c.agent<>? AND json_extract(c.payload,'$.stop_without_start')=1`, session, root, agent)
+	if err != nil {
+		return err
+	}
+	var siblings []string
+	for rows.Next() {
+		var sibling string
+		if err := rows.Scan(&sibling); err != nil {
+			rows.Close()
+			return err
+		}
+		siblings = append(siblings, sibling)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, sibling := range siblings {
+		if _, err := reconcileCandidate(tx, session, sibling, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
